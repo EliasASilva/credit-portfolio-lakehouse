@@ -1,0 +1,16 @@
+# Databricks Asset Bundle: o projeto inteiro (pipeline + jobs) descrito como código.
+# Com a CLI do Databricks configurada (`databricks auth login`):
+#   databricks bundle validate     # confere a configuração
+#   databricks bundle deploy       # cria/atualiza pipeline e jobs no workspace
+#   databricks bundle run scr_credito_mensal
+
+bundle:
+  name: credit-portfolio-lakehouse
+
+include:
+  - resources/*.yml
+
+targets:
+  dev:
+    mode: development
+    default: true

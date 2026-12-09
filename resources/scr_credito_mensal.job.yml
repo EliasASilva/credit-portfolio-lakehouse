@@ -1,0 +1,44 @@
+# Job mensal: ingestão → pipeline → economia → base de risco → ECL → testes
+resources:
+  jobs:
+    scr_credito_mensal:
+      name: scr_credito_mensal
+      schedule:
+        quartz_cron_expression: "0 0 6 10 * ?"   # todo dia 10, às 6h
+        timezone_id: America/Sao_Paulo
+      email_notifications:
+        on_failure:
+          - ${workspace.current_user.userName}
+      tasks:
+        - task_key: bronze_ingestao
+          notebook_task:
+            notebook_path: ../notebooks/01_bronze_ingestao.py
+
+        - task_key: prata_ouro
+          depends_on:
+            - task_key: bronze_ingestao
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.scr_portfolio_credito.id}
+
+        - task_key: macro_bcb              # roda em paralelo, desde o início
+          notebook_task:
+            notebook_path: ../notebooks/02a_macro_bcb.py
+
+        - task_key: ecl_base
+          depends_on:
+            - task_key: prata_ouro
+          notebook_task:
+            notebook_path: ../notebooks/02_ecl_base.py
+
+        - task_key: calculo_ecl
+          depends_on:
+            - task_key: ecl_base
+          notebook_task:
+            notebook_path: ../notebooks/04_calculo_ecl.py
+
+        - task_key: testes_dados
+          depends_on:
+            - task_key: calculo_ecl
+            - task_key: macro_bcb
+          notebook_task:
+            notebook_path: ../notebooks/05_testes_dados.py

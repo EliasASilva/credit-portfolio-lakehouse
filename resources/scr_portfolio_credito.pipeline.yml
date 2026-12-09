@@ -1,0 +1,13 @@
+# Pipeline declarativo (Lakeflow): prata (Python) + ouro (SQL)
+resources:
+  pipelines:
+    scr_portfolio_credito:
+      name: scr_portfolio_credito
+      catalog: workspace
+      schema: prata
+      serverless: true
+      libraries:
+        - file:
+            path: ../pipeline/prata_scr_operacoes.py
+        - file:
+            path: ../pipeline/ouro_indicadores.sql
