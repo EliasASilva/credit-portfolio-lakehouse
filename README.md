@@ -4,6 +4,7 @@
 > ingestão automatizada, pipeline declarativo com regras de qualidade, indicadores de portfólio,
 > cálculo da perda esperada (ECL) nos 3 estágios da Resolução CMN 4.966, modelos de PD no MLflow,
 > dashboard e um agente de IA (Genie) que responde perguntas em português.
+> Inclui cenários da **reforma tributária** (IBS/CBS e CSLL) sobre juros, provisão e setores.
 
 ![Databricks](https://img.shields.io/badge/Databricks-FF3621?logo=databricks&logoColor=white)
 ![PySpark](https://img.shields.io/badge/PySpark-E25A1C?logo=apachespark&logoColor=white)
@@ -19,8 +20,9 @@
 |---|---|
 | **Problema** | Bancos precisam acompanhar a carteira de crédito todo mês, entender onde o risco está crescendo e provisionar a perda esperada pela Resolução CMN 4.966 (o IFRS 9 brasileiro, em vigor desde 2025). |
 | **Dados** | [SCR.data](https://dadosabertos.bcb.gov.br/dataset/scr_data) (Banco Central): carteira de crédito de todo o Sistema Financeiro Nacional por mês, tipo de cliente, modalidade, porte, UF e segmento da instituição, desde jan/2019. Mais variáveis da economia pela API SGS (Selic, IPCA, desemprego, IBC-Br, comprometimento de renda). |
-| **Engenharia** | Arquitetura medalhão em Delta Lake e Unity Catalog. Ingestão incremental, pipeline declarativo (Lakeflow) com *expectations*, 13 testes de reconciliação entre camadas, orquestração mensal com 6 tarefas e configuração como código (Asset Bundles). |
+| **Engenharia** | Arquitetura medalhão em Delta Lake e Unity Catalog. Ingestão incremental, pipeline declarativo (Lakeflow) com *expectations*, 16 testes de reconciliação entre camadas, orquestração mensal com 10 tarefas e configuração como código (Asset Bundles). |
 | **Risco** | ECL = PD × LGD × EAD por segmento, nos 3 estágios, com ajuste prospectivo por cenários calibrados na história e análise de sensibilidade. Modelos de PD testados fora do tempo e registrados no MLflow. |
+| **Reforma tributária** | Cenários de 2027 a 2033 em três camadas: o IBS/CBS sobre o spread no juro de PF e PJ, o crédito tributário das provisões diante da proposta de CSLL de 25% e um estresse por setor no crédito PJ. Todas as premissas ficam numa tabela com fonte e status. |
 | **Entrega** | Dashboard AI/BI, agente Genie com regras de negócio e tabelas documentadas no Unity Catalog, com linhagem de ponta a ponta. |
 
 ## Resultados
@@ -63,6 +65,43 @@ O alvo é a inadimplência do segmento 12 meses à frente (proxy da PD de 12 mes
 
 Nenhum modelo superou a persistência, nem com variáveis macroeconômicas. Pela regra de governança do projeto, **nenhum foi promovido a produção**: eles ficam no MLflow como desafiantes, e um job trimestral os reavalia. A PD do ECL usa a taxa atual com ajuste por cenários. Não foram feitas novas tentativas no mesmo período de teste, para não "viciar" a avaliação.
 
+### Reforma tributária: o que muda para o crédito (cenários 2027–2033)
+
+A partir de 2027, os bancos pagam IBS/CBS sobre o spread, com alíquota de 10,85% subindo até 12,5% em 2033. A empresa pode abater esse imposto como crédito; a pessoa física, não. Tudo abaixo são **cenários com premissas documentadas** (`premissas_reforma`), não previsões.
+
+**Camada 1: o imposto no juro e na inadimplência**
+
+| 2033, repasse total ao cliente | Juro efetivo | ECL |
+|---|---|---|
+| **PF** | +0,52 p.p. ao ano | +R$ 1,5 bi (+0,4%) |
+| **PJ** | −0,58 p.p. ao ano | −R$ 0,6 bi (−0,4%) |
+
+A alíquota de 2027 foi calibrada para manter a carga atual, então a PF só sente a alta gradual até 2033. A PJ fica mais barata **já em 2027** (cerca de −0,64 p.p.), porque passa a ter um crédito que hoje não existe. A reforma afasta o custo do crédito PF e PJ, mas o efeito no risco é pequeno: cerca de R$ 1 bi, contra +R$ 37 bi do cenário macro pessimista só na PF.
+
+**Camada 2: crédito tributário das provisões e a CSLL**
+
+A provisão gera crédito tributário (imposto a pagar a menos no futuro). Se a CSLL dos bancos passar de 20% para os 25% propostos, esse crédito é reavaliado:
+
+| Visão do ECL | ECL | Crédito tributário (CSLL 20% → 25%) | Ganho de reavaliação |
+|---|---|---|---|
+| Otimista | R$ 483,8 bi | R$ 217,7 bi → R$ 241,9 bi | R$ 24,2 bi |
+| **Oficial** | **R$ 544,6 bi** | **R$ 245,1 bi → R$ 272,3 bi** | **R$ 27,2 bi** |
+| Pessimista | R$ 607,2 bi | R$ 273,3 bi → R$ 303,6 bi | R$ 30,4 bi |
+
+Quanto maior a provisão, mais a alta da CSLL é compensada pela reavaliação do crédito tributário. É uma aproximação de limite superior (todo o ECL tratado como diferença temporária).
+
+**Camada 3: estresse por setor no crédito PJ**
+
+Os 22 setores do CNAE foram classificados com base em estudos de impacto: indústria e energia ganham, comércio e telecom ganham menos, serviços perdem, e setores com estudos divergentes ou reduções da LC 214 (agro, construção, saúde, educação) ficam neutros.
+
+| Intensidade | Setores que perdem | Setores que ganham | Efeito líquido |
+|---|---|---|---|
+| Brando | +R$ 0,24 bi | −R$ 0,83 bi | −R$ 0,59 bi |
+| **Base** | **+R$ 0,49 bi** | **−R$ 1,66 bi** | **−R$ 1,18 bi** |
+| Severo | +R$ 0,97 bi | −R$ 3,33 bi | −R$ 2,36 bi |
+
+O efeito líquido é de **queda** porque o crédito PJ está concentrado em quem ganha: comércio (R$ 602 bi), indústria (R$ 565 bi) e energia (R$ 212 bi) somam quase metade da carteira, contra R$ 166 bi em serviços.
+
 ## Arquitetura
 
 ```mermaid
@@ -75,15 +114,18 @@ flowchart LR
     RB --> MD[03 · modelos de PD<br>MLflow]
     MA --> MD
     RB -->|04 · PySpark| E[(ECL por estágio<br>e cenário)]
-    E --> T{05 · 13 testes<br>de reconciliação}
+    E -->|06–09| R[(reforma tributária<br>juros · CSLL · setores)]
+    E --> T{05 · 16 testes<br>de reconciliação}
+    R --> T
     O --> D[Dashboard AI/BI]
     O --> G[Genie]
     E --> G
+    R --> G
 ```
 
 | Job | Quando | Tarefas |
 |---|---|---|
-| `scr_credito_mensal` | dia 10, 6h | bronze → pipeline prata/ouro → base de risco → ECL → testes (economia em paralelo) |
+| `scr_credito_mensal` | dia 10, 6h | bronze → pipeline prata/ouro → base de risco → ECL → reforma tributária → testes (economia e premissas em paralelo) |
 | `pd_retreino_trimestral` | dia 15 de jan/abr/jul/out | reavalia os modelos de PD e promove um *champion* só se ele vencer a referência |
 
 ## Decisões técnicas
@@ -96,7 +138,9 @@ flowchart LR
 - **Economia sem "olhar para o futuro".** Cada série macroeconômica é defasada pelo seu atraso de divulgação (o desemprego de março só sai no fim de abril).
 - **Cenários calibrados na história.** Os fatores otimista, base e pessimista são os percentis 25, 50 e 75 da variação da inadimplência em 12 meses (2019–2026), separados para PF e PJ, com pesos 25/50/25.
 - **PySpark de ponta a ponta no ECL.** A primeira versão usava pandas no meio do cálculo e isso quebrava a linhagem no Unity Catalog. Reescrito em PySpark, com resultado idêntico (teste de regressão), o caminho bronze → ECL ficou rastreável, o que é essencial para auditoria.
-- **Reconciliação automática.** Os *expectations* olham linha a linha; os 13 testes do notebook 05 olham entre camadas (a ouro soma o mesmo que a prata, os estágios somam a carteira, o ECL nunca passa da carteira, os cenários estão em ordem, os dados estão atualizados). Se algum falhar, o job falha e avisa por e-mail.
+- **Reconciliação automática.** Os *expectations* olham linha a linha; os 16 testes do notebook 05 olham entre camadas (a ouro soma o mesmo que a prata, os estágios somam a carteira, o ECL nunca passa da carteira, os cenários estão em ordem, os dados estão atualizados, as premissas da reforma têm fonte). Se algum falhar, o job falha e avisa por e-mail.
+- **Premissas como dado, não como código.** Alíquotas, repasse, elasticidade e CSLL ficam numa tabela com fonte e status (`aprovado`, `proposta` ou `hipotese`). Quando a lei mudar, troca-se uma linha e o job recalcula tudo.
+- **Conferências dentro de cada cenário.** Sem repasse, o ECL da PF tem de ser igual ao oficial; em 2027 a alíquota é igual à carga atual; setores neutros não mudam; o ECL por setor fecha com o ECL PJ oficial. Uma dessas conferências pegou um cenário contado em dobro antes da publicação.
 - **IA com regra de negócio.** O agente Genie recebeu instruções com as definições de risco. Uma resposta distorcida por uma carteira de R$ 3,9 milhões virou a regra da carteira mínima ([caso completo](genie/instrucoes.md)).
 
 ## Limitações
@@ -105,6 +149,7 @@ flowchart LR
 - A regra presume o estágio 2 a partir de 30 dias de atraso; o SCR só separa a faixa de **15 a 90 dias**.
 - O SCR não traz recuperações: a **LGD é premissa** por modalidade (de 15% no imobiliário a 80% no adiantamento a depositantes), com sensibilidade de ±20%.
 - **EAD = carteira ativa**: o SCR.data não traz limites não utilizados (como limite de cartão).
+- Na reforma, a **elasticidade** da inadimplência ao juro, a parte da carteira PJ que aproveita crédito e a direção de cada setor são **hipóteses** (os estudos setoriais divergem). A CSLL de 25% é proposta. O SCR mistura bancos, cooperativas e financeiras, que têm alíquotas de CSLL diferentes.
 - Os modelos de PD foram testados em um único ciclo de alta da inadimplência; a pandemia (2020–2021) distorce a relação entre economia e inadimplência no treino.
 
 ## Como reproduzir
@@ -114,7 +159,7 @@ Funciona no **Databricks Free Edition** (gratuito, serverless).
 1. Crie os schemas `bronze`, `prata`, `ouro` no catálogo `workspace` e o volume `workspace.bronze.arquivos_scr`.
 2. Importe os notebooks da pasta [`notebooks/`](notebooks) e rode o `01_bronze_ingestao`.
 3. Crie um pipeline ETL com os arquivos da pasta [`pipeline/`](pipeline) e rode.
-4. Rode, em ordem: `02a_macro_bcb`, `02_ecl_base`, `03_modelo_pd`, `04_calculo_ecl` e `05_testes_dados`.
+4. Rode, em ordem: `02a_macro_bcb`, `02_ecl_base`, `03_modelo_pd`, `04_calculo_ecl`, `06_premissas_reforma`, `07` a `09` (reforma) e `05_testes_dados`.
 
 Ou, com a [CLI do Databricks](https://docs.databricks.com/dev-tools/cli/), crie o pipeline e os jobs a partir do bundle:
 
@@ -136,7 +181,11 @@ credit-portfolio-lakehouse/
 │   ├── 02_ecl_base.py                # base de risco: segmento × mês, variáveis e alvo
 │   ├── 03_modelo_pd.py               # modelos de PD no MLflow e regra de champion
 │   ├── 04_calculo_ecl.py             # ECL por estágio e cenário, sensibilidade à LGD
-│   └── 05_testes_dados.py            # 13 testes de reconciliação
+│   ├── 05_testes_dados.py            # 16 testes de reconciliação
+│   ├── 06_premissas_reforma.py       # premissas da reforma com fonte e status
+│   ├── 07_reforma_camada1_juros.py   # IBS/CBS no juro PF × PJ e efeito no ECL
+│   ├── 08_reforma_camada2_credito_tributario.py  # crédito tributário do ECL × CSLL
+│   └── 09_reforma_camada3_setores.py # estresse por setor (CNAE) no crédito PJ
 ├── pipeline/
 │   ├── prata_scr_operacoes.py        # prata: tipagem e expectations (Lakeflow, Python)
 │   └── ouro_indicadores.sql          # ouro: 4 visões de indicadores (Lakeflow, SQL)

@@ -1,0 +1,15 @@
+# Job trimestral: reavalia os modelos de PD contra a referência e promove um champion só se ele vencer
+resources:
+  jobs:
+    pd_retreino_trimestral:
+      name: pd_retreino_trimestral
+      schedule:
+        quartz_cron_expression: "0 0 8 15 1,4,7,10 ?"   # dia 15 de jan, abr, jul e out, às 8h
+        timezone_id: America/Sao_Paulo
+      email_notifications:
+        on_failure:
+          - ${workspace.current_user.userName}
+      tasks:
+        - task_key: retreino_pd
+          notebook_task:
+            notebook_path: ../notebooks/03_modelo_pd.py
