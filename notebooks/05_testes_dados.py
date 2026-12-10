@@ -119,6 +119,24 @@ TESTES = {
             FROM workspace.risco.macro_mensal
             WHERE data_base = (SELECT max(data_base) FROM workspace.prata.scr_operacoes)
               AND selic IS NOT NULL"""),
+
+    "reforma_premissas_documentadas": ("reforma",
+        "Toda premissa da reforma tem fonte e status válido (aprovado, proposta ou hipotese)",
+        """SELECT count(*) FROM workspace.risco.premissas_reforma
+            WHERE fonte IS NULL OR trim(fonte) = '' OR status NOT IN ('aprovado', 'proposta', 'hipotese')"""),
+
+    "reforma_pf_sem_repasse_igual_ao_oficial": ("reforma",
+        "Sem repasse do imposto ao juro, o ECL da PF no cenário da reforma é igual ao oficial",
+        """SELECT count(*) FROM workspace.risco.reforma_ecl
+            WHERE cliente = 'PF' AND cenario_repasse = 'repasse_zero' AND abs(diferenca_bi) > 1e-6"""),
+
+    "reforma_setores_fecham_com_ecl_pj": ("reforma",
+        "O ECL PJ reconstruído por setor fica a menos de 1% do ECL PJ oficial",
+        """SELECT CASE WHEN abs(s.ecl / o.ecl - 1) < 0.01 THEN 0 ELSE 1 END
+            FROM (SELECT sum(ecl_base_bi) AS ecl FROM workspace.risco.reforma_ecl_setor
+                  WHERE cenario = 'base') s
+            CROSS JOIN (SELECT sum(ecl_total) / 1e9 AS ecl FROM workspace.risco.ecl_segmento
+                        WHERE cliente = 'PJ') o"""),
 }
 
 # COMMAND ----------

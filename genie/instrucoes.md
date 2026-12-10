@@ -12,6 +12,11 @@ Agente de IA do Databricks que responde perguntas em português gerando SQL sobr
 | `workspace.ouro.indicadores_uf` | taxas por unidade da federação |
 | `workspace.risco.ecl_segmento` | perda esperada (ECL) por segmento, no mês mais recente |
 | `workspace.risco.ecl_cenarios` | ECL por cenário (otimista, base, pessimista, ponderado) |
+| `workspace.risco.premissas_reforma` | premissas da reforma tributária, com fonte e status |
+| `workspace.risco.reforma_juros` | variação do juro efetivo PF/PJ por ano (2027–2033) e cenário de repasse |
+| `workspace.risco.reforma_ecl` | ECL com o choque da reforma por ano, cliente e cenário de repasse |
+| `workspace.risco.credito_tributario_reavaliacao` | crédito tributário do ECL com a CSLL atual e a proposta |
+| `workspace.risco.reforma_ecl_setor` | ECL do crédito PJ por setor (CNAE) com o choque da reforma |
 
 ## Instruções gerais
 
@@ -41,6 +46,17 @@ PERDA ESPERADA (tabelas do schema risco)
 - ecl_segmento traz apenas o mês mais recente.
 - ecl_cenarios traz o ECL por cenário (otimista, base, pessimista); o oficial é o "ponderado".
 - A LGD é uma premissa por modalidade, não um dado observado. Mencione isso ao falar de ECL.
+
+REFORMA TRIBUTÁRIA (tabelas premissas_reforma, reforma_*, credito_tributario_*)
+- São CENÁRIOS com premissas, não previsões. Diga isso sempre que responder sobre a reforma.
+- Ao citar um número, diga de quais premissas ele depende; consulte premissas_reforma
+  e informe o status (aprovado, proposta ou hipotese).
+- variacao_juro_pp está em pontos percentuais ao ano; negativo = crédito mais barato.
+- A PJ pode abater o IBS/CBS do juro como crédito; a PF não. Por isso a PJ fica mais barata desde 2027.
+- A CSLL de 25% para bancos é uma PROPOSTA (pacote fiscal de dez/2026), não lei.
+- Em reforma_ecl_setor, filtre um cenário (brando, base ou severo) antes de somar; o padrão é 'base'.
+- Em reforma_ecl e reforma_juros, filtre um cenario_repasse antes de somar; o padrão é 'repasse_total'.
+- Ao falar de efeito no ECL, cite também a premissa elasticidade_inad_juros (hipótese ilustrativa).
 ```
 
 ## Perguntas de exemplo
@@ -50,6 +66,9 @@ PERDA ESPERADA (tabelas do schema risco)
 - Quais as 5 modalidades com maior cobertura de ECL?
 - Qual o ECL total em cada cenário?
 - Quais UFs têm a maior inadimplência PF no último mês?
+- Quanto a reforma aumenta o ECL da PF em 2033 se o banco repassar todo o imposto?
+- Quanto vale o crédito tributário do ECL se a CSLL dos bancos subir para 25%?
+- Quais setores PJ mais reduzem o ECL com a reforma no cenário base?
 
 ## Caso real: a regra da carteira mínima
 

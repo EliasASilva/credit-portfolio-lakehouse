@@ -1,4 +1,4 @@
-# Job mensal: ingestão → pipeline → economia → base de risco → ECL → testes
+# Job mensal: ingestão → pipeline → economia → base de risco → ECL → reforma tributária → testes
 resources:
   jobs:
     scr_credito_mensal:
@@ -36,9 +36,35 @@ resources:
           notebook_task:
             notebook_path: ../notebooks/04_calculo_ecl.py
 
+        - task_key: premissas_reforma      # roda em paralelo, desde o início
+          notebook_task:
+            notebook_path: ../notebooks/06_premissas_reforma.py
+
+        - task_key: reforma_juros
+          depends_on:
+            - task_key: calculo_ecl
+            - task_key: premissas_reforma
+          notebook_task:
+            notebook_path: ../notebooks/07_reforma_camada1_juros.py
+
+        - task_key: reforma_credito_tributario
+          depends_on:
+            - task_key: reforma_juros
+          notebook_task:
+            notebook_path: ../notebooks/08_reforma_camada2_credito_tributario.py
+
+        - task_key: reforma_setores
+          depends_on:
+            - task_key: calculo_ecl
+            - task_key: premissas_reforma
+          notebook_task:
+            notebook_path: ../notebooks/09_reforma_camada3_setores.py
+
         - task_key: testes_dados
           depends_on:
             - task_key: calculo_ecl
             - task_key: macro_bcb
+            - task_key: reforma_credito_tributario
+            - task_key: reforma_setores
           notebook_task:
             notebook_path: ../notebooks/05_testes_dados.py
