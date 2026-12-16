@@ -12,7 +12,11 @@
 # MAGIC março só sai no fim de abril). Para o modelo não usar uma informação que ainda não existia na data,
 # MAGIC cada série é **defasada** pelo seu atraso de divulgação.
 # MAGIC
-# MAGIC Saída: `workspace.risco.macro_mensal`
+# MAGIC **Limite de 10 anos da API:** o SGS recusa consultas de mais de 10 anos. Na primeira execução a série é
+# MAGIC baixada desde 2017 e guardada em `macro_sgs_historico`; nas seguintes, a API só fornece os últimos 9 anos
+# MAGIC e os anos mais antigos vêm do histórico guardado.
+# MAGIC
+# MAGIC Saídas: `workspace.risco.macro_mensal` e `workspace.risco.macro_sgs_historico`
 
 # COMMAND ----------
 
@@ -22,7 +26,9 @@ import pandas as pd
 import requests
 
 DESTINO = "workspace.risco.macro_mensal"
-INICIO = "01/01/2017"   # a API limita séries diárias a 10 anos por consulta
+HISTORICO = "workspace.risco.macro_sgs_historico"   # valores já coletados, guardados como vieram da API
+INICIO = date(2017, 1, 1)
+JANELA_ANOS = 9   # a API recusa consultas de mais de 10 anos: pedimos só os últimos 9 e o resto vem do histórico
 
 # nome: (código SGS, meses de defasagem até a divulgação, descrição)
 SERIES = {
@@ -35,15 +41,41 @@ SERIES = {
 
 # COMMAND ----------
 
-def baixar_serie(codigo):
-    """Baixa uma série do SGS e devolve o último valor de cada mês (índice = último dia do mês)."""
+def baixar_serie(nome, codigo):
+    """Baixa uma série do SGS e devolve o último valor de cada mês (índice = último dia do mês).
+
+    A API recusa consultas de mais de 10 anos. Por isso:
+    - na primeira vez (série ainda sem histórico), busca desde 2017, como sempre;
+    - depois, busca só os últimos 9 anos e completa os anos mais antigos com o histórico guardado.
+    """
+    guardado = (spark.table(HISTORICO).where(f"serie = '{nome}'").select("data", "valor").toPandas()
+                if spark.catalog.tableExists(HISTORICO) else pd.DataFrame(columns=["data", "valor"]))
+    inicio = INICIO if guardado.empty else (pd.Timestamp.today() - pd.DateOffset(years=JANELA_ANOS)).date()
+
     url = (f"https://api.bcb.gov.br/dados/serie/bcdata.sgs.{codigo}/dados"
-           f"?formato=json&dataInicial={INICIO}&dataFinal={date.today():%d/%m/%Y}")
+           f"?formato=json&dataInicial={inicio:%d/%m/%Y}&dataFinal={date.today():%d/%m/%Y}")
     resposta = requests.get(url, timeout=60)
     resposta.raise_for_status()
     s = pd.DataFrame(resposta.json())
     s["data"] = pd.to_datetime(s["data"], dayfirst=True)
     s["valor"] = pd.to_numeric(s["valor"], errors="coerce")
+
+    # Junta os anos antigos guardados (antes do início da consulta) com o que acabou de chegar da API
+    antigos = guardado.assign(data=pd.to_datetime(guardado["data"]))
+    antigos = antigos[antigos["data"] < pd.Timestamp(inicio)]
+    s = s[["data", "valor"]]
+    if not antigos.empty:
+        s = pd.concat([antigos, s])
+    s = s.sort_values("data")
+
+    # Guarda a série completa para a próxima execução (troca só as linhas desta série)
+    completa = spark.createDataFrame(s.assign(serie=nome, data=s["data"].dt.date)[["serie", "data", "valor"]],
+                                     "serie string, data date, valor double")
+    if spark.catalog.tableExists(HISTORICO):
+        completa.write.mode("overwrite").option("replaceWhere", f"serie = '{nome}'").saveAsTable(HISTORICO)
+    else:
+        completa.write.saveAsTable(HISTORICO)
+
     s["mes"] = s["data"] + pd.offsets.MonthEnd(0)
     return s.groupby("mes")["valor"].last()
 
@@ -52,7 +84,7 @@ macro = pd.DataFrame(index=meses)
 
 for nome, (codigo, defasagem, descricao) in SERIES.items():
     try:
-        serie = baixar_serie(codigo).reindex(meses).ffill()
+        serie = baixar_serie(nome, codigo).reindex(meses).ffill()
         ultimo = serie.dropna().iloc[-1]
         macro[nome] = serie.shift(defasagem)   # valor que já era conhecido no mês t
         print(f"✓ {nome:<24} SGS {codigo:<6} defasagem {defasagem}m · último valor {ultimo:.2f} · {descricao}")

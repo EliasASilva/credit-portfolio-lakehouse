@@ -44,6 +44,11 @@ TESTES = {
              EXCEPT
              SELECT DISTINCT arquivo_origem FROM workspace.prata.scr_operacoes)"""),
 
+    "prata_sem_meses_faltando": ("prata",
+        "Não falta nenhum mês entre o primeiro e o último da prata (ex.: nov/dez que não foram baixados)",
+        """SELECT CAST(months_between(max(mes), min(mes)) AS INT) + 1 - count(*)
+            FROM (SELECT DISTINCT trunc(data_base, 'MM') AS mes FROM workspace.prata.scr_operacoes)"""),
+
     "dados_atualizados": ("prata",
         f"O mês mais recente tem no máximo {DIAS_MAXIMOS_SEM_DADO} dias",
         f"""SELECT CASE WHEN datediff(current_date(), max(data_base)) > {DIAS_MAXIMOS_SEM_DADO}

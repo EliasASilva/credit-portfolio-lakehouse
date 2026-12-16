@@ -7,7 +7,11 @@
 # MAGIC exatamente como veio da fonte.
 # MAGIC
 # MAGIC - **Incremental:** cada linha guarda o arquivo de origem (`_arquivo`); meses já carregados são pulados.
-# MAGIC - **Ano corrente sempre atualizado:** o Banco Central acrescenta um mês novo ao ZIP do ano a cada publicação.
+# MAGIC - **Ano incompleto é baixado de novo:** o Banco Central acrescenta um mês ao ZIP do ano a cada publicação,
+# MAGIC   e os meses de novembro e dezembro só saem no ano seguinte. Por isso a regra olha a **bronze**, e não o
+# MAGIC   calendário: enquanto um ano tiver menos de 12 meses carregados, o ZIP dele é baixado de novo.
+# MAGIC - **Ano novo ainda não publicado:** em janeiro e fevereiro o ZIP do ano corrente ainda não existe.
+# MAGIC   Isso é esperado e não derruba o job.
 # MAGIC - Fonte: https://dadosabertos.bcb.gov.br/dataset/scr_data
 
 # COMMAND ----------
@@ -27,19 +31,37 @@ URL = "https://www.bcb.gov.br/pda/desig/scrdata_{ano}.zip"
 # COMMAND ----------
 
 import os
+import re
+import shutil
+import urllib.error
 import urllib.request
-from datetime import date
+from collections import Counter
 
 ano_atual = date.today().year
 
+# Meses já carregados na bronze, por ano (o nome do arquivo é scrdata_AAAAMM.csv)
+if spark.catalog.tableExists(TABELA_BRONZE):
+    arquivos = [r[0] for r in spark.sql(f"SELECT DISTINCT _arquivo FROM {TABELA_BRONZE}").collect()]
+else:
+    arquivos = []
+meses_carregados = Counter(int(m.group(1)) for a in arquivos if (m := re.search(r"(\d{4})\d{2}", a)))
+
 for ano in ANOS:
     destino = f"{VOLUME}/scrdata_{ano}.zip"
-    # Anos fechados: baixa só uma vez. Ano corrente: baixa sempre (pode ter mês novo).
-    if os.path.exists(destino) and ano < ano_atual:
-        print(f"{ano}: já existe no volume, não precisa baixar")
+    # Ano completo (12 meses na bronze) e ZIP já no volume: não precisa baixar de novo.
+    if os.path.exists(destino) and meses_carregados[ano] == 12:
+        print(f"{ano}: completo, não precisa baixar")
         continue
-    print(f"{ano}: baixando...")
-    urllib.request.urlretrieve(URL.format(ano=ano), destino)
+    print(f"{ano}: {meses_carregados[ano]} meses na bronze, baixando o ZIP...")
+    temporario = f"{destino}.download"
+    try:
+        urllib.request.urlretrieve(URL.format(ano=ano), temporario)
+    except urllib.error.HTTPError as erro:
+        if erro.code == 404 and ano == ano_atual:
+            print(f"{ano}: o Banco Central ainda não publicou este ano (esperado em jan/fev)")
+            continue
+        raise
+    shutil.move(temporario, destino)   # só troca o ZIP antigo quando o download terminou inteiro
     print(f"{ano}: {os.path.getsize(destino) / 1e6:.0f} MB")
 
 # COMMAND ----------
@@ -63,6 +85,8 @@ pasta_temp = f"{VOLUME}/csv_temp"
 os.makedirs(pasta_temp, exist_ok=True)
 
 for ano in ANOS:
+    if not os.path.exists(f"{VOLUME}/scrdata_{ano}.zip"):
+        continue                                           # ano ainda não publicado
     with zipfile.ZipFile(f"{VOLUME}/scrdata_{ano}.zip") as z:
         for nome in sorted(z.namelist()):
             if nome in ja_carregados:

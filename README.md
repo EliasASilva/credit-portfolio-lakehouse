@@ -20,7 +20,7 @@
 |---|---|
 | **Problema** | Bancos precisam acompanhar a carteira de crédito todo mês, entender onde o risco está crescendo e provisionar a perda esperada pela Resolução CMN 4.966 (o IFRS 9 brasileiro, em vigor desde 2025). |
 | **Dados** | [SCR.data](https://dadosabertos.bcb.gov.br/dataset/scr_data) (Banco Central): carteira de crédito de todo o Sistema Financeiro Nacional por mês, tipo de cliente, modalidade, porte, UF e segmento da instituição, desde jan/2019. Mais variáveis da economia pela API SGS (Selic, IPCA, desemprego, IBC-Br, comprometimento de renda). |
-| **Engenharia** | Arquitetura medalhão em Delta Lake e Unity Catalog. Ingestão incremental, pipeline declarativo (Lakeflow) com *expectations*, 16 testes de reconciliação entre camadas, orquestração mensal com 10 tarefas e configuração como código (Asset Bundles). |
+| **Engenharia** | Arquitetura medalhão em Delta Lake e Unity Catalog. Ingestão incremental, pipeline declarativo (Lakeflow) com *expectations*, 17 testes de reconciliação entre camadas, orquestração mensal com 10 tarefas e configuração como código (Asset Bundles). |
 | **Risco** | ECL = PD × LGD × EAD por segmento, nos 3 estágios, com ajuste prospectivo por cenários calibrados na história e análise de sensibilidade. Modelos de PD testados fora do tempo e registrados no MLflow. |
 | **Reforma tributária** | Cenários de 2027 a 2033 em três camadas: o IBS/CBS sobre o spread no juro de PF e PJ, o crédito tributário das provisões diante da proposta de CSLL de 25% e um estresse por setor no crédito PJ. Todas as premissas ficam numa tabela com fonte e status. |
 | **Entrega** | Dashboard AI/BI, agente Genie com regras de negócio e tabelas documentadas no Unity Catalog, com linhagem de ponta a ponta. |
@@ -115,7 +115,7 @@ flowchart LR
     MA --> MD
     RB -->|04 · PySpark| E[(ECL por estágio<br>e cenário)]
     E -->|06–09| R[(reforma tributária<br>juros · CSLL · setores)]
-    E --> T{05 · 16 testes<br>de reconciliação}
+    E --> T{05 · 17 testes<br>de reconciliação}
     R --> T
     O --> D[Dashboard AI/BI]
     O --> G[Genie]
@@ -130,15 +130,16 @@ flowchart LR
 
 ## Decisões técnicas
 
-- **Bronze sem transformação.** O dado entra como texto, exatamente como veio, com o nome do arquivo de origem. A carga é incremental (meses já carregados são pulados) e o ano corrente é baixado de novo a cada execução, porque o Banco Central acrescenta um mês ao ZIP a cada publicação.
+- **Bronze sem transformação.** O dado entra como texto, exatamente como veio, com o nome do arquivo de origem. A carga é incremental (meses já carregados são pulados). Todo ano com menos de 12 meses na bronze tem o ZIP baixado de novo, porque o Banco Central acrescenta um mês ao ZIP a cada publicação e novembro e dezembro só saem no ano seguinte. Em janeiro e fevereiro, quando o ZIP do ano novo ainda não existe, o job segue normalmente.
 - **Pipeline declarativo com regras de qualidade.** Linhas sem data ou com tipo de cliente inválido são descartadas; carteira negativa e carteira que não fecha (a vencer + vencida) são registradas sem descartar. Na primeira carga, 1 linha em 10,6 milhões falhou na regra de fechamento: uma inconsistência da própria fonte, que ficou visível em vez de escondida.
 - **Comparação de 12 meses por data, não pela "linha anterior".** Se faltar um mês, o valor fica vazio em vez de comparar com o mês errado.
 - **Taxas sempre ponderadas pela carteira.** Somar ou tirar média simples de taxas de grupos de tamanhos diferentes dá números errados; todas as agregações usam soma do numerador ÷ soma da carteira.
 - **Validação fora do tempo com quarentena.** Em risco de crédito não se sorteia treino e teste: o modelo precisa provar que prevê o futuro. O treino só usa meses cujo alvo já era conhecido antes do início do teste.
 - **Economia sem "olhar para o futuro".** Cada série macroeconômica é defasada pelo seu atraso de divulgação (o desemprego de março só sai no fim de abril).
+- **Histórico guardado da API do Banco Central.** A API do SGS recusa consultas de mais de 10 anos. As séries ficam guardadas em `macro_sgs_historico`: a API fornece os últimos 9 anos e os anos mais antigos vêm do histórico, sem mudar o resto do cálculo.
 - **Cenários calibrados na história.** Os fatores otimista, base e pessimista são os percentis 25, 50 e 75 da variação da inadimplência em 12 meses (2019–2026), separados para PF e PJ, com pesos 25/50/25.
 - **PySpark de ponta a ponta no ECL.** A primeira versão usava pandas no meio do cálculo e isso quebrava a linhagem no Unity Catalog. Reescrito em PySpark, com resultado idêntico (teste de regressão), o caminho bronze → ECL ficou rastreável, o que é essencial para auditoria.
-- **Reconciliação automática.** Os *expectations* olham linha a linha; os 16 testes do notebook 05 olham entre camadas (a ouro soma o mesmo que a prata, os estágios somam a carteira, o ECL nunca passa da carteira, os cenários estão em ordem, os dados estão atualizados, as premissas da reforma têm fonte). Se algum falhar, o job falha e avisa por e-mail.
+- **Reconciliação automática.** Os *expectations* olham linha a linha; os 17 testes do notebook 05 olham entre camadas (nenhum mês faltando, a ouro soma o mesmo que a prata, os estágios somam a carteira, o ECL nunca passa da carteira, os cenários estão em ordem, os dados estão atualizados, as premissas da reforma têm fonte). Se algum falhar, o job falha e avisa por e-mail.
 - **Premissas como dado, não como código.** Alíquotas, repasse, elasticidade e CSLL ficam numa tabela com fonte e status (`aprovado`, `proposta` ou `hipotese`). Quando a lei mudar, troca-se uma linha e o job recalcula tudo.
 - **Conferências dentro de cada cenário.** Sem repasse, o ECL da PF tem de ser igual ao oficial; em 2027 a alíquota é igual à carga atual; setores neutros não mudam; o ECL por setor fecha com o ECL PJ oficial. Uma dessas conferências pegou um cenário contado em dobro antes da publicação.
 - **IA com regra de negócio.** O agente Genie recebeu instruções com as definições de risco. Uma resposta distorcida por uma carteira de R$ 3,9 milhões virou a regra da carteira mínima ([caso completo](genie/instrucoes.md)).
@@ -182,7 +183,7 @@ credit-portfolio-lakehouse/
 │   ├── 02_ecl_base.py                # base de risco: segmento × mês, variáveis e alvo
 │   ├── 03_modelo_pd.py               # modelos de PD no MLflow e regra de champion
 │   ├── 04_calculo_ecl.py             # ECL por estágio e cenário, sensibilidade à LGD
-│   ├── 05_testes_dados.py            # 16 testes de reconciliação
+│   ├── 05_testes_dados.py            # 17 testes de reconciliação
 │   ├── 06_premissas_reforma.py       # premissas da reforma com fonte e status
 │   ├── 07_reforma_camada1_juros.py   # IBS/CBS no juro PF × PJ e efeito no ECL
 │   ├── 08_reforma_camada2_credito_tributario.py  # crédito tributário do ECL × CSLL
