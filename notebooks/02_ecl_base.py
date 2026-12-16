@@ -60,6 +60,8 @@ somas = [
     F.sum("carteira_inadimplencia").alias("carteira_inadimplente"),
     F.sum("ativo_problematico").alias("ativo_problematico"),
     F.sum("vencido_de_15_ate_90_dias").alias("vencido_15_90"),
+    F.sum("vencido_acima_de_90_dias").alias("vencido_90"),
+    F.sum("carteira_a_vencer").alias("carteira_a_vencer"),
 ] + [F.sum(c).alias(c) for c in FAIXAS_PRAZO]
 
 seg = spark.table(PRATA).groupBy("data_base", *CHAVES).agg(*somas)

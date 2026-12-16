@@ -25,6 +25,7 @@
 # MAGIC **Limitações (documentadas de propósito):**
 # MAGIC - O SCR.data é agregado: o cálculo é *top-down*, por segmento, e não contrato a contrato.
 # MAGIC - A regra presume o estágio 2 a partir de 30 dias de atraso; o SCR só separa a faixa de 15 a 90 dias.
+# MAGIC - Contratos com parcela acima de 90 dias também têm parcelas de 15 a 90 dias. Elas são tiradas do estágio 2 por estimativa (mesma divisão a vencer × vencido do segmento), porque o SCR não traz contratos.
 # MAGIC - O SCR não traz recuperações: a **LGD** é uma premissa por modalidade, com análise de sensibilidade.
 # MAGIC - **EAD** = carteira ativa (o SCR.data não traz limites não utilizados, como limite de cartão).
 # MAGIC
@@ -140,13 +141,25 @@ atual = (
         num("carteira_ativa").alias("carteira_ativa"),
         num("vencido_15_90").alias("vencido_15_90"),
         num("ativo_problematico").alias("ativo_problematico"),
+        num("carteira_inadimplente").alias("carteira_inadimplente"),
+        num("vencido_90").alias("vencido_90"),
+        num("carteira_a_vencer").alias("carteira_a_vencer"),
         num("taxa_inadimplencia").alias("taxa_inadimplencia"),
         F.col("prazo_medio_meses").cast("double").alias("prazo_medio_meses"),
     )
     .withColumn("lgd", lgd)
-    # Estágio 3 limitado à carteira; estágio 2 ao que sobra; estágio 1 é o resto
+    # Sobreposição entre os estágios 2 e 3: o contrato com alguma parcela acima de 90 dias entra
+    # inteiro na carteira inadimplente e no ativo problemático (estágio 3), mas as parcelas dele
+    # com 15 a 90 dias de atraso também aparecem em vencido_15_90. Cada contrato fica num estágio só,
+    # então essas parcelas saem do estágio 2.
+    # O SCR não diz quanto do resto desses contratos (o que ainda não passou de 90 dias) é parcela
+    # de 15 a 90 e quanto é parcela a vencer. Premissa: a mesma divisão do segmento.
+    .withColumn("resto_arrastado", F.greatest(F.col("carteira_inadimplente") - F.col("vencido_90"), F.lit(0.0)))
+    .withColumn("fracao_15_90", F.coalesce(F.try_divide(F.col("vencido_15_90"), F.col("carteira_a_vencer") + F.col("vencido_15_90")), F.lit(0.0)))
+    .withColumn("sobreposicao_2_3", F.least(F.col("vencido_15_90"), F.col("resto_arrastado") * F.col("fracao_15_90")))
+    # Estágio 3 limitado à carteira; estágio 2 (já sem a sobreposição) ao que sobra; estágio 1 é o resto
     .withColumn("ead_estagio_3", F.greatest(F.least("ativo_problematico", "carteira_ativa"), F.lit(0.0)))
-    .withColumn("ead_estagio_2", F.greatest(F.least(F.col("vencido_15_90"),
+    .withColumn("ead_estagio_2", F.greatest(F.least(F.col("vencido_15_90") - F.col("sobreposicao_2_3"),
                                                     F.col("carteira_ativa") - F.col("ead_estagio_3")), F.lit(0.0)))
     .withColumn("ead_estagio_1", F.greatest(F.col("carteira_ativa") - F.col("ead_estagio_2")
                                             - F.col("ead_estagio_3"), F.lit(0.0)))

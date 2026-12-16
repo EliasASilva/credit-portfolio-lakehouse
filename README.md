@@ -31,9 +31,9 @@
 
 | | Carteira | Estágio 1 | Estágio 2 | Estágio 3 | **ECL** | **Cobertura** |
 |---|---|---|---|---|---|---|
-| **PF** | R$ 4.774 bi | 89,0% | 1,3% | 9,7% | **R$ 378,7 bi** | **7,9%** |
-| **PJ** | R$ 2.984 bi | 92,6% | 0,6% | 6,8% | **R$ 166,0 bi** | **5,6%** |
-| **Total** | R$ 7.758 bi | 90,4% | 1,0% | 8,6% | **R$ 544,6 bi** | **7,0%** |
+| **PF** | R$ 4.774 bi | 89,0% | 1,2% | 9,7% | **R$ 378,4 bi** | **7,9%** |
+| **PJ** | R$ 2.984 bi | 92,6% | 0,6% | 6,8% | **R$ 165,9 bi** | **5,6%** |
+| **Total** | R$ 7.758 bi | 90,4% | 1,0% | 8,6% | **R$ 544,4 bi** | **7,0%** |
 
 - **Empréstimos PF** concentram metade do ECL do sistema (R$ 275 bi, cobertura de 17,8%).
 - **Crédito imobiliário PF** tem R$ 1.467 bi de carteira e só 1% de cobertura: a garantia do imóvel reduz a perda.
@@ -41,10 +41,10 @@
 
 | Cenário | ECL PF | ECL PJ |
 |---|---|---|
-| Otimista (25%) | R$ 344,2 bi | R$ 139,5 bi |
-| Base (50%) | R$ 377,5 bi | R$ 166,2 bi |
-| Pessimista (25%) | R$ 415,3 bi | R$ 191,9 bi |
-| **Ponderado (oficial)** | **R$ 378,7 bi** | **R$ 166,0 bi** |
+| Otimista (25%) | R$ 344,0 bi | R$ 139,5 bi |
+| Base (50%) | R$ 377,3 bi | R$ 166,2 bi |
+| Pessimista (25%) | R$ 415,0 bi | R$ 191,9 bi |
+| **Ponderado (oficial)** | **R$ 378,4 bi** | **R$ 165,9 bi** |
 
 ### O que a carteira mostra
 
@@ -84,9 +84,9 @@ A provisão gera crédito tributário (imposto a pagar a menos no futuro). Se a 
 
 | Visão do ECL | ECL | Crédito tributário (CSLL 20% → 25%) | Ganho de reavaliação |
 |---|---|---|---|
-| Otimista | R$ 483,8 bi | R$ 217,7 bi → R$ 241,9 bi | R$ 24,2 bi |
-| **Oficial** | **R$ 544,6 bi** | **R$ 245,1 bi → R$ 272,3 bi** | **R$ 27,2 bi** |
-| Pessimista | R$ 607,2 bi | R$ 273,3 bi → R$ 303,6 bi | R$ 30,4 bi |
+| Otimista | R$ 483,6 bi | R$ 217,6 bi → R$ 241,8 bi | R$ 24,2 bi |
+| **Oficial** | **R$ 544,4 bi** | **R$ 245,0 bi → R$ 272,2 bi** | **R$ 27,2 bi** |
+| Pessimista | R$ 606,9 bi | R$ 273,1 bi → R$ 303,5 bi | R$ 30,3 bi |
 
 Quanto maior a provisão, mais a alta da CSLL é compensada pela reavaliação do crédito tributário. É uma aproximação de limite superior (todo o ECL tratado como diferença temporária).
 
@@ -147,6 +147,7 @@ flowchart LR
 
 - O SCR.data é **agregado**: o ECL é *top-down*, por segmento, e não contrato a contrato como nos bancos.
 - A regra presume o estágio 2 a partir de 30 dias de atraso; o SCR só separa a faixa de **15 a 90 dias**.
+- Um contrato com parcela acima de 90 dias vai inteiro para o estágio 3, mas as parcelas dele de 15 a 90 dias também aparecem na faixa do estágio 2. Como o SCR não traz contratos, essa sobreposição é **estimada** (mesma divisão a vencer × vencido do segmento) e tirada do estágio 2. Sensibilidade: sem nenhum ajuste, o ECL seria R$ 544,6 bi; no limite, tirando todo o resto desses contratos do estágio 2, seria R$ 539,5 bi. A cobertura fica entre 6,95% e 7,02% nos três casos.
 - O SCR não traz recuperações: a **LGD é premissa** por modalidade (de 15% no imobiliário a 80% no adiantamento a depositantes), com sensibilidade de ±20%.
 - **EAD = carteira ativa**: o SCR.data não traz limites não utilizados (como limite de cartão).
 - Na reforma, a **elasticidade** da inadimplência ao juro, a parte da carteira PJ que aproveita crédito e a direção de cada setor são **hipóteses** (os estudos setoriais divergem). A CSLL de 25% é proposta. O SCR mistura bancos, cooperativas e financeiras, que têm alíquotas de CSLL diferentes.
