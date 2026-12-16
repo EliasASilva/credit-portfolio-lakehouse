@@ -170,3 +170,17 @@ bruto_2027 = spark.table(SAIDA_JUROS).where("ano = 2027").agg(F.max(F.abs("aumen
 assert pf_sem_repasse < 1e-6, f"PF sem repasse deveria ficar igual, diferença {pf_sem_repasse}"
 assert bruto_2027 < 1e-9, f"Em 2027 não deveria haver aumento bruto, veio {bruto_2027}"
 print("Conferências OK")
+
+# COMMAND ----------
+
+# MAGIC %sql
+# MAGIC SELECT ano,
+# MAGIC        cenario_repasse,
+# MAGIC        round(variacao_juro_pp, 3)    AS juro_pp,
+# MAGIC        round(ecl_base_bi, 1)         AS ecl_base_bi,
+# MAGIC        round(ecl_reforma_bi, 1)      AS ecl_reforma_bi,
+# MAGIC        round(diferenca_bi, 2)        AS diferenca_bi,
+# MAGIC        round(diferenca_pct * 100, 2) AS diferenca_pct
+# MAGIC FROM workspace.risco.reforma_ecl
+# MAGIC WHERE cliente = 'PJ' AND ano IN (2027, 2030, 2033)
+# MAGIC ORDER BY cenario_repasse, ano
