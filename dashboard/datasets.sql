@@ -11,6 +11,8 @@ FROM workspace.ouro.portfolio_mensal
 GROUP BY ALL;
 
 -- modalidades: indicadores por modalidade no mês mais recente
+-- Só carteiras de pelo menos R$ 1 bilhão: em carteiras pequenas poucos contratos distorcem a taxa
+-- (a mesma regra da carteira mínima do Genie).
 SELECT
   cliente,
   modalidade,
@@ -19,7 +21,8 @@ SELECT
   crescimento_12m,
   variacao_inadimplencia_12m_pp
 FROM workspace.ouro.indicadores_modalidade
-WHERE data_base = (SELECT MAX(data_base) FROM workspace.ouro.indicadores_modalidade);
+WHERE data_base = (SELECT MAX(data_base) FROM workspace.ouro.indicadores_modalidade)
+  AND carteira_ativa >= 1e9;
 
 -- ufs: inadimplência por estado no mês mais recente
 SELECT uf, cliente, carteira_ativa / 1e9 AS carteira_bilhoes, taxa_inadimplencia

@@ -48,7 +48,7 @@
 
 ### O que a carteira mostra
 
-- A **inadimplência PF** ficou estável perto de 3,7% em 2024 e subiu de forma contínua a partir de 2025, chegando a cerca de 6,4% em out/2026. No mesmo período, o **comprometimento de renda das famílias** com dívidas subiu de 27,6% para 29% e a Selic chegou a 15%.
+- A **inadimplência PF** ficou estável perto de 3,7% em 2024 e subiu de forma contínua a partir de 2025, chegando a cerca de 6,4% em out/2026. No mesmo período, o **comprometimento de renda das famílias** com dívidas subiu de 26,4% para 28,9% e a Selic chegou a 15%.
 - Por segmento, as **fintechs** têm a maior inadimplência PF (acima de 20%), seguidas pelas financeiras; os bancos ficam perto de 6%.
 - Entre as modalidades relevantes, a maior alta em 12 meses foi em **financiamentos rurais PF** (+3,0 p.p., para 8,75%).
 
@@ -63,7 +63,7 @@ O alvo é a inadimplência do segmento 12 meses à frente (proxy da PD de 12 mes
 | Ridge, com economia | 0,01295 | 0,04643 | −1,07 p.p. |
 | Gradient Boosting, com economia | 0,01334 | 0,04962 | −1,21 p.p. |
 
-Nenhum modelo superou a persistência, nem com variáveis macroeconômicas. Pela regra de governança do projeto, **nenhum foi promovido a produção**: eles ficam no MLflow como desafiantes, e um job trimestral os reavalia. A PD do ECL usa a taxa atual com ajuste por cenários. Não foram feitas novas tentativas no mesmo período de teste, para não "viciar" a avaliação.
+Pelo critério definido antes do teste, o **MAE ponderado pela carteira** (cada segmento pesa pelo tamanho da sua carteira), nenhum modelo superou a persistência, nem com variáveis macroeconômicas. No RMSE sem ponderação, os dois Ridge ficaram ligeiramente melhores, mas a diferença é pequena e não muda a decisão. Pela regra de governança do projeto, **nenhum foi promovido a produção**: eles ficam no MLflow como desafiantes, e um job trimestral os reavalia. A PD do ECL usa a taxa atual com ajuste por cenários. Não foram feitas novas tentativas no mesmo período de teste, para não "viciar" a avaliação. Se um modelo vencer num trimestre, ele é registrado como *champion* no Unity Catalog; passar a usá-lo no ECL é uma decisão separada, com revisão, e até lá o notebook 04 continua com a referência.
 
 ### Reforma tributária: o que muda para o crédito (cenários 2027–2033)
 
@@ -76,7 +76,7 @@ A partir de 2027, os bancos pagam IBS/CBS sobre o spread, com alíquota de 10,85
 | **PF** | +0,52 p.p. ao ano | +R$ 1,5 bi (+0,4%) |
 | **PJ** | −0,58 p.p. ao ano | −R$ 0,6 bi (−0,4%) |
 
-A alíquota de 2027 foi calibrada para manter a carga atual, então a PF só sente a alta gradual até 2033. A PJ fica mais barata **já em 2027** (cerca de −0,64 p.p.), porque passa a ter um crédito que hoje não existe. A reforma afasta o custo do crédito PF e PJ, mas o efeito no risco é pequeno: cerca de R$ 1 bi, contra +R$ 37 bi do cenário macro pessimista só na PF.
+A alíquota de 2027 foi calibrada para manter a carga atual, então a PF só sente a alta gradual até 2033. A PJ fica mais barata **já em 2027** (cerca de −0,64 p.p.), porque passa a ter um crédito que hoje não existe. A reforma distancia o custo do crédito PF e PJ, mas o efeito no risco é pequeno: cerca de R$ 1 bi, contra +R$ 37 bi do cenário macro pessimista só na PF.
 
 **Camada 2: crédito tributário das provisões e a CSLL**
 
@@ -92,12 +92,12 @@ Quanto maior a provisão, mais a alta da CSLL é compensada pela reavaliação d
 
 **Camada 3: estresse por setor no crédito PJ**
 
-Os 22 setores do CNAE foram classificados com base em estudos de impacto: indústria e energia ganham, comércio e telecom ganham menos, serviços perdem, e setores com estudos divergentes ou reduções da LC 214 (agro, construção, saúde, educação) ficam neutros.
+As 21 seções do CNAE (mais os créditos sem setor informado) foram classificadas com base em estudos de impacto: indústria e energia ganham, comércio e telecom ganham menos, serviços perdem, e setores com estudos divergentes ou reduções da LC 214 (agro, construção, saúde, educação) ficam neutros.
 
 | Intensidade | Setores que perdem | Setores que ganham | Efeito líquido |
 |---|---|---|---|
 | Brando | +R$ 0,24 bi | −R$ 0,83 bi | −R$ 0,59 bi |
-| **Base** | **+R$ 0,49 bi** | **−R$ 1,66 bi** | **−R$ 1,18 bi** |
+| **Base** | **+R$ 0,48 bi** | **−R$ 1,66 bi** | **−R$ 1,18 bi** |
 | Severo | +R$ 0,97 bi | −R$ 3,33 bi | −R$ 2,36 bi |
 
 O efeito líquido é de **queda** porque o crédito PJ está concentrado em quem ganha: comércio (R$ 602 bi), indústria (R$ 565 bi) e energia (R$ 212 bi) somam quase metade da carteira, contra R$ 166 bi em serviços.
@@ -109,7 +109,7 @@ flowchart LR
     S[Banco Central<br>SCR.data ZIPs] -->|01 · incremental| B[(BRONZE<br>texto, como veio)]
     B -->|Lakeflow · Python<br>expectations| P[(PRATA<br>tipada e validada)]
     P -->|Lakeflow · SQL| O[(OURO<br>indicadores)]
-    M[Banco Central<br>API SGS] -->|02a| MA[(macro_mensal)]
+    M[Banco Central<br>API SGS] -->|02a · histórico guardado| MA[(macro_mensal)]
     P -->|02 · PySpark| RB[(ecl_base<br>segmento × mês)]
     RB --> MD[03 · modelos de PD<br>MLflow]
     MA --> MD
@@ -126,12 +126,12 @@ flowchart LR
 | Job | Quando | Tarefas |
 |---|---|---|
 | `scr_credito_mensal` | dia 10, 6h | bronze → pipeline prata/ouro → base de risco → ECL → reforma tributária → testes (economia e premissas em paralelo) |
-| `pd_retreino_trimestral` | dia 15 de jan/abr/jul/out | reavalia os modelos de PD e promove um *champion* só se ele vencer a referência |
+| `pd_retreino_trimestral` | dia 15 de jan/abr/jul/out | reavalia os modelos de PD e registra um *champion* no Unity Catalog só se ele vencer a referência |
 
 ## Decisões técnicas
 
 - **Bronze sem transformação.** O dado entra como texto, exatamente como veio, com o nome do arquivo de origem. A carga é incremental (meses já carregados são pulados). Todo ano com menos de 12 meses na bronze tem o ZIP baixado de novo, porque o Banco Central acrescenta um mês ao ZIP a cada publicação e novembro e dezembro só saem no ano seguinte. Em janeiro e fevereiro, quando o ZIP do ano novo ainda não existe, o job segue normalmente.
-- **Pipeline declarativo com regras de qualidade.** Linhas sem data ou com tipo de cliente inválido são descartadas; carteira negativa e carteira que não fecha (a vencer + vencida) são registradas sem descartar. Na primeira carga, 1 linha em 10,6 milhões falhou na regra de fechamento: uma inconsistência da própria fonte, que ficou visível em vez de escondida.
+- **Pipeline declarativo com regras de qualidade.** Linhas sem data ou com tipo de cliente inválido são descartadas; carteira negativa e carteira que não fecha (a vencer + vencida) são registradas sem descartar. Hoje, 1 linha em 27,2 milhões falha na regra de fechamento: uma inconsistência da própria fonte, que fica visível em vez de escondida.
 - **Comparação de 12 meses por data, não pela "linha anterior".** Se faltar um mês, o valor fica vazio em vez de comparar com o mês errado.
 - **Taxas sempre ponderadas pela carteira.** Somar ou tirar média simples de taxas de grupos de tamanhos diferentes dá números errados; todas as agregações usam soma do numerador ÷ soma da carteira.
 - **Validação fora do tempo com quarentena.** Em risco de crédito não se sorteia treino e teste: o modelo precisa provar que prevê o futuro. O treino só usa meses cujo alvo já era conhecido antes do início do teste.
@@ -149,16 +149,18 @@ flowchart LR
 - O SCR.data é **agregado**: o ECL é *top-down*, por segmento, e não contrato a contrato como nos bancos.
 - A regra presume o estágio 2 a partir de 30 dias de atraso; o SCR só separa a faixa de **15 a 90 dias**.
 - Um contrato com parcela acima de 90 dias vai inteiro para o estágio 3, mas as parcelas dele de 15 a 90 dias também aparecem na faixa do estágio 2. Como o SCR não traz contratos, essa sobreposição é **estimada** (mesma divisão a vencer × vencido do segmento) e tirada do estágio 2. Sensibilidade: sem nenhum ajuste, o ECL seria R$ 544,6 bi; no limite, tirando todo o resto desses contratos do estágio 2, seria R$ 539,5 bi. A cobertura fica entre 6,95% e 7,02% nos três casos.
+- No **estágio 2**, a PD vida toda parte da taxa média do segmento (23%, em média ponderada), embora esses clientes já estejam atrasados e costumem ter PD maior. O SCR não traz a taxa de cura para calibrar isso. Sensibilidade: com PD de 50% no estágio 2, o ECL iria de R$ 544,4 bi para R$ 555,7 bi (cobertura de 7,2%); no limite de 100%, para R$ 576,6 bi (7,4%).
 - O SCR não traz recuperações: a **LGD é premissa** por modalidade (de 15% no imobiliário a 80% no adiantamento a depositantes), com sensibilidade de ±20%.
 - **EAD = carteira ativa**: o SCR.data não traz limites não utilizados (como limite de cartão).
 - Na reforma, a **elasticidade** da inadimplência ao juro, a parte da carteira PJ que aproveita crédito e a direção de cada setor são **hipóteses** (os estudos setoriais divergem). A CSLL de 25% é proposta. O SCR mistura bancos, cooperativas e financeiras, que têm alíquotas de CSLL diferentes.
+- O SCR.data traz o código −1 no **número de operações** em 28% das linhas (sem explicação na metodologia). Essas linhas ficam como "não informado", então a soma do número de operações subestima o total; os valores em reais não são afetados.
 - Os modelos de PD foram testados em um único ciclo de alta da inadimplência; a pandemia (2020–2021) distorce a relação entre economia e inadimplência no treino.
 
 ## Como reproduzir
 
 Funciona no **Databricks Free Edition** (gratuito, serverless).
 
-1. Crie os schemas `bronze`, `prata`, `ouro` no catálogo `workspace` e o volume `workspace.bronze.arquivos_scr`.
+1. Crie os schemas `bronze`, `prata`, `ouro` e `risco` no catálogo `workspace` e o volume `workspace.bronze.arquivos_scr`.
 2. Importe os notebooks da pasta [`notebooks/`](notebooks) e rode o `01_bronze_ingestao`.
 3. Crie um pipeline ETL com os arquivos da pasta [`pipeline/`](pipeline) e rode.
 4. Rode, em ordem: `02a_macro_bcb`, `02_ecl_base`, `03_modelo_pd`, `04_calculo_ecl`, `06_premissas_reforma`, `07` a `09` (reforma) e `05_testes_dados`.

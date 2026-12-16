@@ -28,6 +28,8 @@ DADOS
 - data_base é o último dia do mês. "Último mês" ou "hoje" = MAX(data_base) da tabela consultada.
 - cliente: PF = pessoa física, PJ = pessoa jurídica.
 - Valores em reais (R$). Ao responder, mostre em R$ bilhões (dividir por 1e9), com 1 casa decimal.
+- numero_de_operacoes vem vazio em parte das linhas da fonte (código -1 no SCR.data). A soma é um
+  mínimo, não o total de operações: avise isso sempre que usar essa coluna.
 
 DEFINIÇÕES
 - Inadimplência = carteira com atraso acima de 90 dias ÷ carteira ativa.

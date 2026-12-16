@@ -244,6 +244,9 @@ if melhor in candidatos:
 # MAGIC no teste fora do tempo. Se nenhum bater, nada é registrado: os candidatos ficam no MLflow como
 # MAGIC **desafiantes** documentados, e o ECL (notebook 04) usa a **taxa atual com ajuste por cenários**.
 # MAGIC
+# MAGIC Registrar o champion **não** troca a PD do ECL sozinho: passar a usá-lo no notebook 04 é uma decisão
+# MAGIC separada, com revisão (como num comitê de modelos). Até lá, o ECL continua com a referência.
+# MAGIC
 # MAGIC **Resultado obtido (dez/2026):** nenhum candidato superou a persistência, nem com variáveis
 # MAGIC macroeconômicas. Hipótese principal: em 2020–2021 a relação entre economia e inadimplência foi distorcida
 # MAGIC por renegociações e programas emergenciais, e a janela de treino é curta para separar esse efeito.
