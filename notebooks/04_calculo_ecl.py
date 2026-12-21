@@ -24,6 +24,8 @@
 # MAGIC
 # MAGIC **Limitações (documentadas de propósito):**
 # MAGIC - O SCR.data é agregado: o cálculo é *top-down*, por segmento, e não contrato a contrato.
+# MAGIC - A PD parte da taxa de inadimplência, que é um **estoque** (inclui contratos já inadimplentes e ainda não baixados), e não da taxa de entrada em default dos contratos em dia. O SCR não traz baixas para prejuízo.
+# MAGIC - Os fatores dos cenários vêm da variação histórica e são iguais todo mês: não dependem de uma projeção da economia.
 # MAGIC - A regra presume o estágio 2 a partir de 30 dias de atraso; o SCR só separa a faixa de 15 a 90 dias.
 # MAGIC - Contratos com parcela acima de 90 dias também têm parcelas de 15 a 90 dias. Elas são tiradas do estágio 2 por estimativa (mesma divisão a vencer × vencido do segmento), porque o SCR não traz contratos.
 # MAGIC - O SCR não traz recuperações: a **LGD** é uma premissa por modalidade, com análise de sensibilidade.

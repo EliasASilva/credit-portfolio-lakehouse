@@ -49,6 +49,12 @@ TESTES = {
         """SELECT CAST(months_between(max(mes), min(mes)) AS INT) + 1 - count(*)
             FROM (SELECT DISTINCT trunc(data_base, 'MM') AS mes FROM workspace.prata.scr_operacoes)"""),
 
+    "bronze_um_arquivo_por_mes": ("prata",
+        "Nenhum mês foi carregado duas vezes na bronze (cada mês vem de um único arquivo)",
+        """SELECT count(*) FROM (
+              SELECT data_base FROM workspace.bronze.scr_operacoes
+              GROUP BY data_base HAVING count(DISTINCT _arquivo) > 1)"""),
+
     "dados_atualizados": ("prata",
         f"O mês mais recente tem no máximo {DIAS_MAXIMOS_SEM_DADO} dias",
         f"""SELECT CASE WHEN datediff(current_date(), max(data_base)) > {DIAS_MAXIMOS_SEM_DADO}

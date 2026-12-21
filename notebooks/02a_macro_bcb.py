@@ -16,6 +16,9 @@
 # MAGIC baixada desde 2017 e guardada em `macro_sgs_historico`; nas seguintes, a API só fornece os últimos 9 anos
 # MAGIC e os anos mais antigos vêm do histórico guardado.
 # MAGIC
+# MAGIC **Se uma série falhar**, o notebook termina com erro antes de gravar: a `macro_mensal` anterior fica
+# MAGIC como estava e o job avisa por e-mail. Assim o modelo de PD nunca treina, sem saber, com menos variáveis.
+# MAGIC
 # MAGIC Saídas: `workspace.risco.macro_mensal` e `workspace.risco.macro_sgs_historico`
 
 # COMMAND ----------
@@ -82,6 +85,7 @@ def baixar_serie(nome, codigo):
 meses = pd.date_range("2017-01-01", pd.Timestamp.today(), freq="MS") + pd.offsets.MonthEnd(0)
 macro = pd.DataFrame(index=meses)
 
+falhas = []
 for nome, (codigo, defasagem, descricao) in SERIES.items():
     try:
         serie = baixar_serie(nome, codigo).reindex(meses).ffill()
@@ -89,7 +93,12 @@ for nome, (codigo, defasagem, descricao) in SERIES.items():
         macro[nome] = serie.shift(defasagem)   # valor que já era conhecido no mês t
         print(f"✓ {nome:<24} SGS {codigo:<6} defasagem {defasagem}m · último valor {ultimo:.2f} · {descricao}")
     except Exception as erro:
-        print(f"✗ {nome:<24} SGS {codigo:<6} NÃO baixada ({erro}); o modelo segue sem ela")
+        print(f"✗ {nome:<24} SGS {codigo:<6} NÃO baixada ({erro})")
+        falhas.append(nome)
+
+# Sem todas as séries, não grava nada: a tabela anterior continua valendo e a tarefa fica vermelha.
+if falhas:
+    raise RuntimeError(f"Séries do SGS não baixadas: {', '.join(falhas)}. macro_mensal não foi atualizada.")
 
 # COMMAND ----------
 
