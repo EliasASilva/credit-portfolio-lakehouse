@@ -318,13 +318,18 @@ display(spark.table(SAIDA_SENSIBILIDADE).orderBy("cliente", "fator_lgd"))
 periodo = historico.agg(F.min("data_base").alias("inicio"), F.max("data_base").alias("fim"),
                         F.count("*").alias("observacoes")).first()
 
+# Economia do mês: o último mês da macro_mensal até o mês de referência. Se a tabela não existir,
+# não tiver a coluna ou não tiver o mês, o campo fica vazio, mas a tabela de controle é gravada igual.
+COLUNAS_MACRO = ["selic", "ipca_12m", "desemprego", "atividade_var_12m", "comprometimento_renda"]
+linha_macro = None
 if spark.catalog.tableExists(MACRO):
-    macro = (spark.table(MACRO).where(F.col("data_base") == F.lit(ultimo_mes))
-             .select("selic", "ipca_12m", "desemprego", "ibc_br", "comprometimento_renda").limit(1))
-else:
-    macro = spark.sql("SELECT CAST(NULL AS DOUBLE) AS selic, CAST(NULL AS DOUBLE) AS ipca_12m, "
-                      "CAST(NULL AS DOUBLE) AS desemprego, CAST(NULL AS DOUBLE) AS ibc_br, "
-                      "CAST(NULL AS DOUBLE) AS comprometimento_renda")
+    tabela_macro = spark.table(MACRO)
+    linha_macro = (tabela_macro.where(F.col("data_base") <= F.lit(ultimo_mes))
+                   .orderBy(F.col("data_base").desc()).limit(1).collect())
+    linha_macro = linha_macro[0].asDict() if linha_macro else None
+valores_macro = [float(linha_macro[c]) if linha_macro and linha_macro.get(c) is not None else None
+                 for c in COLUNAS_MACRO]
+macro = spark.createDataFrame([tuple(valores_macro)], ", ".join(f"{c} double" for c in COLUNAS_MACRO))
 
 definicao = spark.createDataFrame(
     [(nome, float(percentil), float(peso)) for nome, (percentil, peso) in CENARIOS.items()],
@@ -333,7 +338,7 @@ definicao = spark.createDataFrame(
 
 controle = (
     fatores_longo.join(definicao, "cenario")          # só os 3 cenários (o ponderado é o resultado)
-    .crossJoin(macro.select(*[F.col(c).cast("double").alias(c) for c in macro.columns]))
+    .crossJoin(macro)
     .select(
         F.lit(ultimo_mes).cast("date").alias("data_referencia"),
         "cliente", "cenario", "percentil", "peso", "fator",
@@ -342,7 +347,7 @@ controle = (
         F.lit(periodo["inicio"]).cast("date").alias("calibracao_inicio"),
         F.lit(periodo["fim"]).cast("date").alias("calibracao_fim"),
         F.lit(periodo["observacoes"]).cast("bigint").alias("observacoes_calibracao"),
-        "selic", "ipca_12m", "desemprego", "ibc_br", "comprometimento_renda",
+        *COLUNAS_MACRO,
         F.lit("nenhuma: fator histórico, sem projeção da economia (ex.: Focus)").alias("projecao_usada"),
         F.lit(JUSTIFICATIVA_PESOS).alias("justificativa_peso"),
         F.current_timestamp().alias("data_calculo"),
