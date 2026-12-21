@@ -31,8 +31,8 @@
 # MAGIC - O SCR não traz recuperações: a **LGD** é uma premissa por modalidade, com análise de sensibilidade.
 # MAGIC - **EAD** = carteira ativa (o SCR.data não traz limites não utilizados, como limite de cartão).
 # MAGIC
-# MAGIC Entrada: `workspace.risco.ecl_base` · Saídas: `workspace.risco.ecl_segmento`,
-# MAGIC `workspace.risco.ecl_cenarios` e `workspace.risco.ecl_sensibilidade_lgd`
+# MAGIC Entradas: `workspace.risco.ecl_base` e `workspace.risco.macro_mensal` · Saídas: `workspace.risco.ecl_segmento`,
+# MAGIC `workspace.risco.ecl_cenarios`, `workspace.risco.ecl_sensibilidade_lgd` e `workspace.risco.cenarios_controle`
 
 # COMMAND ----------
 
@@ -44,23 +44,37 @@
 from functools import reduce
 from operator import add
 
+from pyspark.sql import Window
 from pyspark.sql import functions as F
 
 BASE = "workspace.risco.ecl_base"
 SAIDA = "workspace.risco.ecl_segmento"
 SAIDA_CENARIOS = "workspace.risco.ecl_cenarios"
 SAIDA_SENSIBILIDADE = "workspace.risco.ecl_sensibilidade_lgd"
+SAIDA_CONTROLE = "workspace.risco.cenarios_controle"
+MACRO = "workspace.risco.macro_mensal"
 
 CATEGORICAS = ["cliente", "modalidade", "porte"]
 CARTEIRA_MINIMA_CALIBRACAO = 100e6   # só segmentos relevantes calibram os cenários
 PD_MINIMA = 0.0005                   # piso de 0,05%: nenhum crédito tem risco zero
 
 # Cenários: nome → (percentil da variação histórica em 12 meses, peso)
+# Por que esses pesos: o cenário base é a mediana da história (metade dos casos fica acima, metade abaixo),
+# então recebe metade do peso. Otimista e pessimista ficam no meio de cada metade (percentis 25 e 75)
+# e dividem a outra metade igualmente, para o ajuste não pender para nenhum lado sem uma projeção
+# da economia que justifique. Os pesos são probabilidades: cada um entre 0 e 1, somando 100%.
 CENARIOS = {
     "otimista": (0.25, 0.25),
     "base": (0.50, 0.50),
     "pessimista": (0.75, 0.25),
 }
+JUSTIFICATIVA_PESOS = ("Base = mediana da variação histórica, com metade do peso; otimista e pessimista "
+                       "simétricos (percentis 25 e 75), com 25% cada, sem projeção da economia que justifique "
+                       "pender para um lado.")
+
+pesos = [peso for _, peso in CENARIOS.values()]
+assert all(0 <= p <= 1 for p in pesos), f"Cada peso de cenário tem de estar entre 0 e 1: {pesos}"
+assert abs(sum(pesos) - 1) < 1e-9, f"Os pesos dos cenários têm de somar 100%, somam {sum(pesos):.2%}"
 
 # LGD = quanto se perde quando o cliente entra em default, depois de recuperar garantias.
 # Valores de referência para um estudo, NÃO são números oficiais: crédito com garantia real perde menos.
@@ -89,6 +103,9 @@ def num(coluna):
 # MAGIC Para cada segmento e mês com "futuro" conhecido: **razão = inadimplência 12 meses depois ÷ inadimplência atual**.
 # MAGIC Razão 1,2 significa que a inadimplência subiu 20% em 12 meses. Os percentis dessa razão, por tipo de
 # MAGIC cliente, viram os fatores dos cenários.
+# MAGIC
+# MAGIC Os percentis são **ponderados pela carteira**: um segmento de R$ 1 trilhão pesa mais que um de
+# MAGIC R$ 100 milhões, igual às taxas da camada ouro.
 
 # COMMAND ----------
 
@@ -100,9 +117,17 @@ historico = (
     .withColumn("razao", F.least(F.greatest("razao", F.lit(0.2)), F.lit(5.0)))   # corta extremos
 )
 
+# Percentil ponderado: ordena as razões e acumula a carteira; o percentil p é a primeira razão
+# em que a carteira acumulada chega a p do total daquele tipo de cliente.
+ordem = Window.partitionBy("cliente").orderBy("razao").rowsBetween(Window.unboundedPreceding, Window.currentRow)
+historico = historico.withColumn(
+    "peso_acumulado",
+    F.sum(num("carteira_ativa")).over(ordem) / F.sum(num("carteira_ativa")).over(Window.partitionBy("cliente")),
+)
+
 fatores = (
     historico.groupBy("cliente")
-    .agg(*[F.expr(f"percentile(razao, {percentil})").alias(nome)
+    .agg(*[F.min(F.when(F.col("peso_acumulado") >= percentil, F.col("razao"))).alias(nome)
            for nome, (percentil, _) in CENARIOS.items()])
     .withColumn("ponderado", reduce(add, [F.col(nome) * F.lit(peso)
                                           for nome, (_, peso) in CENARIOS.items()]))
@@ -278,3 +303,61 @@ choques = spark.createDataFrame(
     .saveAsTable(SAIDA_SENSIBILIDADE))
 
 display(spark.table(SAIDA_SENSIBILIDADE).orderBy("cliente", "fator_lgd"))
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## 8. Tabela de controle dos cenários
+# MAGIC Uma linha por mês de referência, tipo de cliente e cenário, com o que foi usado no cálculo:
+# MAGIC percentil, **peso (probabilidade)**, fator, período da calibração, a economia do mês e a projeção usada.
+# MAGIC Guarda o histórico: rodar de novo o mesmo mês substitui só as linhas daquele mês.
+# MAGIC O notebook 05 confere que os pesos somam 100% e que o ECL oficial bate com a média ponderada dos cenários.
+
+# COMMAND ----------
+
+periodo = historico.agg(F.min("data_base").alias("inicio"), F.max("data_base").alias("fim"),
+                        F.count("*").alias("observacoes")).first()
+
+if spark.catalog.tableExists(MACRO):
+    macro = (spark.table(MACRO).where(F.col("data_base") == F.lit(ultimo_mes))
+             .select("selic", "ipca_12m", "desemprego", "ibc_br", "comprometimento_renda").limit(1))
+else:
+    macro = spark.sql("SELECT CAST(NULL AS DOUBLE) AS selic, CAST(NULL AS DOUBLE) AS ipca_12m, "
+                      "CAST(NULL AS DOUBLE) AS desemprego, CAST(NULL AS DOUBLE) AS ibc_br, "
+                      "CAST(NULL AS DOUBLE) AS comprometimento_renda")
+
+definicao = spark.createDataFrame(
+    [(nome, float(percentil), float(peso)) for nome, (percentil, peso) in CENARIOS.items()],
+    "cenario string, percentil double, peso double",
+)
+
+controle = (
+    fatores_longo.join(definicao, "cenario")          # só os 3 cenários (o ponderado é o resultado)
+    .crossJoin(macro.select(*[F.col(c).cast("double").alias(c) for c in macro.columns]))
+    .select(
+        F.lit(ultimo_mes).cast("date").alias("data_referencia"),
+        "cliente", "cenario", "percentil", "peso", "fator",
+        F.lit("percentil, ponderado pela carteira, da razão inadimplência em 12 meses / inadimplência atual")
+         .alias("metodo"),
+        F.lit(periodo["inicio"]).cast("date").alias("calibracao_inicio"),
+        F.lit(periodo["fim"]).cast("date").alias("calibracao_fim"),
+        F.lit(periodo["observacoes"]).cast("bigint").alias("observacoes_calibracao"),
+        "selic", "ipca_12m", "desemprego", "ibc_br", "comprometimento_renda",
+        F.lit("nenhuma: fator histórico, sem projeção da economia (ex.: Focus)").alias("projecao_usada"),
+        F.lit(JUSTIFICATIVA_PESOS).alias("justificativa_peso"),
+        F.current_timestamp().alias("data_calculo"),
+    )
+)
+
+if spark.catalog.tableExists(SAIDA_CONTROLE):
+    (controle.write.mode("overwrite")
+        .option("replaceWhere", f"data_referencia = DATE'{ultimo_mes:%Y-%m-%d}'")
+        .saveAsTable(SAIDA_CONTROLE))
+else:
+    controle.write.saveAsTable(SAIDA_CONTROLE)
+    spark.sql(f"""COMMENT ON TABLE {SAIDA_CONTROLE} IS
+      'Controle dos cenários do ECL: por mês de referência, tipo de cliente e cenário, o percentil, o peso
+       (probabilidade, soma 100%), o fator de PD, o período da calibração, a economia do mês e a projeção usada.'""")
+
+display(spark.table(SAIDA_CONTROLE).where(F.col("data_referencia") == F.lit(ultimo_mes))
+        .orderBy("cliente", "percentil"))

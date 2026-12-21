@@ -5,7 +5,12 @@
 # MAGIC Roda no **final do job mensal** e confere se os números fecham de ponta a ponta.
 # MAGIC Cada teste é uma consulta SQL que conta **quantas violações** existem: **0 = passou**.
 # MAGIC
-# MAGIC - Todos os resultados são gravados em `workspace.risco.testes_dados_log` (histórico de execuções).
+# MAGIC - Os testes são organizados por **categoria**: ingestão, qualidade, temporal, financeira, modelagem, ECL,
+# MAGIC   cenários e reforma.
+# MAGIC - Todo resultado é gravado em `workspace.risco.testes_dados_log` (**auditoria histórica**): uma linha por teste
+# MAGIC   e execução, com a tabela de origem e a de destino e, nas reconciliações, os dois valores comparados.
+# MAGIC - A visão `workspace.risco.auditoria_reconciliacao` mostra a situação de cada teste e, se ele está falhando,
+# MAGIC   **desde quando** (a primeira execução com falha depois da última que passou).
 # MAGIC - Se **qualquer** teste falhar, o notebook termina com erro → a tarefa fica vermelha → o job avisa por e-mail.
 # MAGIC
 # MAGIC Por que isso importa: os *expectations* do pipeline olham **linha a linha** (uma data vazia, um valor
@@ -19,100 +24,148 @@ from datetime import datetime, timezone
 from pyspark.sql import functions as F
 
 LOG = "workspace.risco.testes_dados_log"
+AUDITORIA = "workspace.risco.auditoria_reconciliacao"
 TOLERANCIA = 1.0          # R$ 1 de diferença aceita em somas (arredondamentos)
 DIAS_MAXIMOS_SEM_DADO = 120   # o SCR.data sai com ~1 a 2 meses de atraso; mais que 4 meses é sinal de problema
+LIMITE_QUARENTENA = 0.001     # até 0,1% das linhas da bronze na quarentena; mais que isso é queda de qualidade
+SALTO_MAXIMO_CARTEIRA = 0.10  # a carteira total muda ~1% ao mês; mais de 10% de um mês para o outro é suspeito
+TOLERANCIA_CENARIOS = 0.005   # ECL oficial a menos de 0,5% da média ponderada dos ECLs por cenário
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## Os testes
-# MAGIC Cada item: nome → (camada, descrição, SQL que devolve o número de violações).
+# MAGIC Cada teste: categoria, tabela de origem, tabela de destino, descrição e um SQL.
+# MAGIC O SQL devolve **o número de violações** na 1ª coluna. Nas reconciliações, devolve também
+# MAGIC o valor da origem e o do destino (2ª e 3ª colunas), que ficam gravados na auditoria.
 
 # COMMAND ----------
 
+def pct(valor, casas=1):
+    """0.001 → '0,1%' (vírgula decimal, como no resto do projeto)."""
+    return f"{valor:.{casas}%}".replace(".", ",")
+
+def teste(categoria, origem, destino, descricao, sql):
+    return {"categoria": categoria, "origem": origem, "destino": destino, "descricao": descricao, "sql": sql}
+
+BRONZE = "workspace.bronze.scr_operacoes"
+PRATA = "workspace.prata.scr_operacoes"
+QUARENTENA = "workspace.prata.scr_operacoes_quarentena"
+
 TESTES = {
-    # ---------- Ingestão e prata ----------
-    "prata_tem_todas_as_linhas_da_bronze": ("prata",
-        "Nenhuma linha da bronze se perdeu na prata (o pipeline só descarta datas vazias ou cliente inválido)",
-        """SELECT abs((SELECT count(*) FROM workspace.bronze.scr_operacoes)
-                    - (SELECT count(*) FROM workspace.prata.scr_operacoes))"""),
+    # ---------- Ingestão: o que entrou na bronze chegou inteiro ----------
+    "prata_tem_todas_as_linhas_da_bronze": teste("ingestao", BRONZE, PRATA,
+        "Toda linha da bronze está na prata ou na quarentena como descartada (bronze = prata + descartadas)",
+        f"""SELECT abs(b.n - (p.n + q.n)), b.n, p.n + q.n
+            FROM (SELECT count(*) AS n FROM {BRONZE}) b
+            CROSS JOIN (SELECT count(*) AS n FROM {PRATA}) p
+            CROSS JOIN (SELECT count(*) AS n FROM {QUARENTENA} WHERE descartada) q"""),
 
-    "prata_tem_todos_os_meses_da_bronze": ("prata",
+    "prata_tem_todos_os_meses_da_bronze": teste("ingestao", BRONZE, PRATA,
         "Todo arquivo mensal da bronze chegou à prata",
-        """SELECT count(*) FROM (
-             SELECT DISTINCT _arquivo FROM workspace.bronze.scr_operacoes
+        f"""SELECT count(*) FROM (
+             SELECT DISTINCT _arquivo FROM {BRONZE}
              EXCEPT
-             SELECT DISTINCT arquivo_origem FROM workspace.prata.scr_operacoes)"""),
+             SELECT DISTINCT arquivo_origem FROM {PRATA})"""),
 
-    "prata_sem_meses_faltando": ("prata",
-        "Não falta nenhum mês entre o primeiro e o último da prata (ex.: nov/dez que não foram baixados)",
-        """SELECT CAST(months_between(max(mes), min(mes)) AS INT) + 1 - count(*)
-            FROM (SELECT DISTINCT trunc(data_base, 'MM') AS mes FROM workspace.prata.scr_operacoes)"""),
-
-    "bronze_um_arquivo_por_mes": ("prata",
+    "bronze_um_arquivo_por_mes": teste("ingestao", BRONZE, BRONZE,
         "Nenhum mês foi carregado duas vezes na bronze (cada mês vem de um único arquivo)",
-        """SELECT count(*) FROM (
-              SELECT data_base FROM workspace.bronze.scr_operacoes
+        f"""SELECT count(*) FROM (
+              SELECT data_base FROM {BRONZE}
               GROUP BY data_base HAVING count(DISTINCT _arquivo) > 1)"""),
 
-    "dados_atualizados": ("prata",
-        f"O mês mais recente tem no máximo {DIAS_MAXIMOS_SEM_DADO} dias",
-        f"""SELECT CASE WHEN datediff(current_date(), max(data_base)) > {DIAS_MAXIMOS_SEM_DADO}
-                        THEN 1 ELSE 0 END
-            FROM workspace.prata.scr_operacoes"""),
+    # ---------- Qualidade: regras e unicidade ----------
+    "quarentena_dentro_do_limite": teste("qualidade", BRONZE, QUARENTENA,
+        f"No máximo {pct(LIMITE_QUARENTENA)} das linhas da bronze falham nas regras de qualidade (queda de qualidade)",
+        f"""SELECT CASE WHEN q.n > b.n * {LIMITE_QUARENTENA} THEN 1 ELSE 0 END, b.n, q.n
+            FROM (SELECT count(*) AS n FROM {BRONZE}) b
+            CROSS JOIN (SELECT count(*) AS n FROM {QUARENTENA}) q"""),
 
-    # ---------- Ouro ----------
-    "ouro_soma_igual_a_prata": ("ouro",
-        "Em cada mês, a carteira da ouro (portfolio_mensal) soma o mesmo que a prata",
-        f"""SELECT count(*) FROM (
-              SELECT data_base, sum(carteira_ativa) AS prata FROM workspace.prata.scr_operacoes GROUP BY data_base) p
-            FULL JOIN (
-              SELECT data_base, sum(carteira_ativa) AS ouro FROM workspace.ouro.portfolio_mensal GROUP BY data_base) o
-            USING (data_base)
-            WHERE p.prata IS NULL OR o.ouro IS NULL OR abs(p.prata - o.ouro) > {TOLERANCIA}"""),
-
-    "ouro_taxas_entre_0_e_1": ("ouro",
-        "Taxas de inadimplência e ativo problemático ficam entre 0% e 100%",
-        """SELECT count(*) FROM workspace.ouro.indicadores_modalidade
-            WHERE taxa_inadimplencia NOT BETWEEN 0 AND 1
-               OR taxa_ativo_problematico NOT BETWEEN 0 AND 1"""),
-
-    "ouro_sem_linhas_duplicadas": ("ouro",
+    "ouro_sem_linhas_duplicadas": teste("qualidade", PRATA, "workspace.ouro.indicadores_modalidade",
         "Uma linha por mês, cliente e modalidade em indicadores_modalidade",
         """SELECT count(*) FROM (
               SELECT data_base, cliente, modalidade FROM workspace.ouro.indicadores_modalidade
               GROUP BY ALL HAVING count(*) > 1)"""),
 
-    # ---------- Risco / ECL ----------
-    "ecl_usa_o_ultimo_mes": ("risco",
-        "O ECL foi calculado para o mês mais recente da base de risco",
-        """SELECT CASE WHEN (SELECT max(data_base) FROM workspace.risco.ecl_segmento)
-                          = (SELECT max(data_base) FROM workspace.risco.ecl_base) THEN 0 ELSE 1 END"""),
+    # ---------- Temporal: períodos e atualização ----------
+    "prata_sem_meses_faltando": teste("temporal", PRATA, PRATA,
+        "Não falta nenhum mês entre o primeiro e o último da prata (ex.: nov/dez que não foram baixados)",
+        f"""SELECT CAST(months_between(max(mes), min(mes)) AS INT) + 1 - count(*)
+            FROM (SELECT DISTINCT trunc(data_base, 'MM') AS mes FROM {PRATA})"""),
 
-    "ecl_estagios_somam_a_carteira": ("risco",
-        "Estágio 1 + 2 + 3 = carteira ativa, em cada segmento",
-        f"""SELECT count(*) FROM workspace.risco.ecl_segmento
-            WHERE abs(ead_estagio_1 + ead_estagio_2 + ead_estagio_3 - carteira_ativa) > {TOLERANCIA}"""),
+    "dados_atualizados": teste("temporal", PRATA, PRATA,
+        f"O mês mais recente tem no máximo {DIAS_MAXIMOS_SEM_DADO} dias",
+        f"""SELECT CASE WHEN datediff(current_date(), max(data_base)) > {DIAS_MAXIMOS_SEM_DADO}
+                        THEN 1 ELSE 0 END
+            FROM {PRATA}"""),
 
-    "ecl_carteira_igual_a_base": ("risco",
-        "A carteira do ECL soma o mesmo que a base de risco no último mês",
-        f"""SELECT CASE WHEN abs(
-              (SELECT sum(carteira_ativa) FROM workspace.risco.ecl_segmento)
-            - (SELECT sum(carteira_ativa) FROM workspace.risco.ecl_base
-                WHERE data_base = (SELECT max(data_base) FROM workspace.risco.ecl_base) AND carteira_ativa > 0)
-            ) > {TOLERANCIA} THEN 1 ELSE 0 END"""),
+    "macro_atualizada": teste("temporal", PRATA, "workspace.risco.macro_mensal",
+        "A tabela de economia tem Selic preenchida no mês mais recente da carteira",
+        f"""SELECT CASE WHEN count(*) = 1 THEN 0 ELSE 1 END
+            FROM workspace.risco.macro_mensal
+            WHERE data_base = (SELECT max(data_base) FROM {PRATA})
+              AND selic IS NOT NULL"""),
 
-    "ecl_nunca_maior_que_a_carteira": ("risco",
-        "A perda esperada nunca passa do valor emprestado (cobertura entre 0% e 100%)",
-        """SELECT count(*) FROM workspace.risco.ecl_segmento
-            WHERE ecl_total < 0 OR ecl_total > carteira_ativa + 1"""),
+    # ---------- Financeira: saldos e exposição ----------
+    "ouro_soma_igual_a_prata": teste("financeira", PRATA, "workspace.ouro.portfolio_mensal",
+        "Em cada mês, a carteira da ouro (portfolio_mensal) soma o mesmo que a prata",
+        f"""SELECT count_if(p.prata IS NULL OR o.ouro IS NULL OR abs(p.prata - o.ouro) > {TOLERANCIA}),
+                   sum(p.prata), sum(o.ouro)
+            FROM (SELECT data_base, sum(carteira_ativa) AS prata FROM {PRATA} GROUP BY data_base) p
+            FULL JOIN (
+              SELECT data_base, sum(carteira_ativa) AS ouro FROM workspace.ouro.portfolio_mensal GROUP BY data_base) o
+            USING (data_base)"""),
 
-    "pd_dentro_dos_limites": ("risco",
+    "ouro_taxas_entre_0_e_1": teste("financeira", PRATA, "workspace.ouro.indicadores_modalidade",
+        "Taxas de inadimplência e ativo problemático ficam entre 0% e 100%",
+        """SELECT count(*) FROM workspace.ouro.indicadores_modalidade
+            WHERE taxa_inadimplencia NOT BETWEEN 0 AND 1
+               OR taxa_ativo_problematico NOT BETWEEN 0 AND 1"""),
+
+    "carteira_sem_salto_no_mes": teste("financeira", "workspace.ouro.portfolio_mensal",
+        "workspace.ouro.portfolio_mensal",
+        f"A carteira total do último mês muda no máximo {pct(SALTO_MAXIMO_CARTEIRA, 0)} em relação ao mês anterior "
+        "(mudança inesperada na distribuição dos dados)",
+        f"""WITH m AS (SELECT data_base, sum(carteira_ativa) AS carteira
+                       FROM workspace.ouro.portfolio_mensal GROUP BY data_base),
+                 u AS (SELECT data_base, carteira FROM m ORDER BY data_base DESC LIMIT 1)
+            SELECT CASE WHEN a.carteira IS NULL OR abs(u.carteira / a.carteira - 1) > {SALTO_MAXIMO_CARTEIRA}
+                        THEN 1 ELSE 0 END,
+                   a.carteira, u.carteira
+            FROM u LEFT JOIN m a ON a.data_base = last_day(add_months(u.data_base, -1))"""),
+
+    # ---------- Modelagem: resultados do modelo de PD ----------
+    "pd_dentro_dos_limites": teste("modelagem", "workspace.risco.ecl_base", "workspace.risco.ecl_segmento",
         "PD de 12 meses entre o piso (0,05%) e 100%, e PD vida toda ≥ PD de 12 meses",
         """SELECT count(*) FROM workspace.risco.ecl_segmento
             WHERE pd_12m < 0.0005 OR pd_12m > 1 OR pd_vida_toda < pd_12m - 1e-9"""),
 
-    "cenarios_em_ordem": ("risco",
+    # ---------- ECL: componentes e valores ----------
+    "ecl_usa_o_ultimo_mes": teste("ecl", "workspace.risco.ecl_base", "workspace.risco.ecl_segmento",
+        "O ECL foi calculado para o mês mais recente da base de risco",
+        """SELECT CASE WHEN (SELECT max(data_base) FROM workspace.risco.ecl_segmento)
+                          = (SELECT max(data_base) FROM workspace.risco.ecl_base) THEN 0 ELSE 1 END"""),
+
+    "ecl_estagios_somam_a_carteira": teste("ecl", "workspace.risco.ecl_segmento", "workspace.risco.ecl_segmento",
+        "Estágio 1 + 2 + 3 = carteira ativa, em cada segmento",
+        f"""SELECT count_if(abs(ead_estagio_1 + ead_estagio_2 + ead_estagio_3 - carteira_ativa) > {TOLERANCIA}),
+                   sum(carteira_ativa), sum(ead_estagio_1 + ead_estagio_2 + ead_estagio_3)
+            FROM workspace.risco.ecl_segmento"""),
+
+    "ecl_carteira_igual_a_base": teste("ecl", "workspace.risco.ecl_base", "workspace.risco.ecl_segmento",
+        "A carteira do ECL soma o mesmo que a base de risco no último mês",
+        f"""SELECT CASE WHEN abs(b.carteira - e.carteira) > {TOLERANCIA} THEN 1 ELSE 0 END, b.carteira, e.carteira
+            FROM (SELECT sum(carteira_ativa) AS carteira FROM workspace.risco.ecl_base
+                  WHERE data_base = (SELECT max(data_base) FROM workspace.risco.ecl_base) AND carteira_ativa > 0) b
+            CROSS JOIN (SELECT sum(carteira_ativa) AS carteira FROM workspace.risco.ecl_segmento) e"""),
+
+    "ecl_nunca_maior_que_a_carteira": teste("ecl", "workspace.risco.ecl_segmento", "workspace.risco.ecl_segmento",
+        "A perda esperada nunca passa do valor emprestado (cobertura entre 0% e 100%)",
+        """SELECT count(*) FROM workspace.risco.ecl_segmento
+            WHERE ecl_total < 0 OR ecl_total > carteira_ativa + 1"""),
+
+    # ---------- Cenários: ponderações e resultados ----------
+    "cenarios_em_ordem": teste("cenarios", "workspace.risco.ecl_cenarios", "workspace.risco.ecl_cenarios",
         "Para PF e PJ: otimista ≤ base ≤ pessimista, e o ponderado fica entre otimista e pessimista",
         """SELECT count(*) FROM (
               SELECT cliente,
@@ -124,62 +177,137 @@ TESTES = {
             WHERE NOT (otimista <= base AND base <= pessimista
                        AND ponderado BETWEEN otimista AND pessimista)"""),
 
-    "macro_atualizada": ("risco",
-        "A tabela de economia tem Selic preenchida no mês mais recente da carteira",
-        """SELECT CASE WHEN count(*) = 1 THEN 0 ELSE 1 END
-            FROM workspace.risco.macro_mensal
-            WHERE data_base = (SELECT max(data_base) FROM workspace.prata.scr_operacoes)
-              AND selic IS NOT NULL"""),
+    "cenarios_pesos_somam_100": teste("cenarios", "workspace.risco.cenarios_controle",
+        "workspace.risco.cenarios_controle",
+        "No mês do ECL, PF e PJ têm os 3 cenários, cada peso entre 0 e 1 e os pesos somam 100%",
+        """SELECT CASE WHEN count(*) < 2 THEN 1
+                       ELSE count_if(n <> 3 OR abs(soma - 1) > 1e-9 OR menor < 0 OR maior > 1) END,
+                   2, count(*)
+            FROM (SELECT cliente, count(*) AS n, sum(peso) AS soma, min(peso) AS menor, max(peso) AS maior
+                  FROM workspace.risco.cenarios_controle
+                  WHERE data_referencia = (SELECT max(data_base) FROM workspace.risco.ecl_segmento)
+                  GROUP BY cliente)"""),
 
-    "reforma_premissas_documentadas": ("reforma",
+    "ecl_ponderado_perto_da_media_dos_cenarios": teste("cenarios", "workspace.risco.ecl_cenarios",
+        "workspace.risco.ecl_cenarios",
+        f"O ECL oficial (PD com o fator ponderado) fica a menos de {pct(TOLERANCIA_CENARIOS)} da média dos ECLs "
+        "de cada cenário ponderada pelos pesos",
+        f"""SELECT count_if(abs(o.ecl_bi / m.ecl_bi - 1) > {TOLERANCIA_CENARIOS}) + CASE WHEN count(*) < 2 THEN 1 ELSE 0 END,
+                   sum(m.ecl_bi), sum(o.ecl_bi)
+            FROM (SELECT c.cliente, sum(c.ecl_bi * k.peso) AS ecl_bi
+                  FROM workspace.risco.ecl_cenarios c
+                  JOIN workspace.risco.cenarios_controle k
+                    ON k.cliente = c.cliente AND k.cenario = c.cenario
+                   AND k.data_referencia = (SELECT max(data_base) FROM workspace.risco.ecl_segmento)
+                  GROUP BY c.cliente) m
+            JOIN (SELECT cliente, ecl_bi FROM workspace.risco.ecl_cenarios WHERE cenario = 'ponderado') o
+              USING (cliente)"""),
+
+    # ---------- Reforma tributária: camada separada, que não mexe no ECL oficial ----------
+    "reforma_premissas_documentadas": teste("reforma", "workspace.risco.premissas_reforma",
+        "workspace.risco.premissas_reforma",
         "Toda premissa da reforma tem fonte e status válido (aprovado, proposta ou hipotese)",
         """SELECT count(*) FROM workspace.risco.premissas_reforma
             WHERE fonte IS NULL OR trim(fonte) = '' OR status NOT IN ('aprovado', 'proposta', 'hipotese')"""),
 
-    "reforma_pf_sem_repasse_igual_ao_oficial": ("reforma",
+    "reforma_pf_sem_repasse_igual_ao_oficial": teste("reforma", "workspace.risco.ecl_segmento",
+        "workspace.risco.reforma_ecl",
         "Sem repasse do imposto ao juro, o ECL da PF no cenário da reforma é igual ao oficial",
         """SELECT count(*) FROM workspace.risco.reforma_ecl
             WHERE cliente = 'PF' AND cenario_repasse = 'repasse_zero' AND abs(diferenca_bi) > 1e-6"""),
 
-    "reforma_setores_fecham_com_ecl_pj": ("reforma",
+    "reforma_setores_fecham_com_ecl_pj": teste("reforma", "workspace.risco.ecl_segmento",
+        "workspace.risco.reforma_ecl_setor",
         "O ECL PJ reconstruído por setor fica a menos de 1% do ECL PJ oficial",
-        """SELECT CASE WHEN abs(s.ecl / o.ecl - 1) < 0.01 THEN 0 ELSE 1 END
+        """SELECT CASE WHEN abs(s.ecl / o.ecl - 1) < 0.01 THEN 0 ELSE 1 END, o.ecl, s.ecl
             FROM (SELECT sum(ecl_base_bi) AS ecl FROM workspace.risco.reforma_ecl_setor
                   WHERE cenario = 'base') s
             CROSS JOIN (SELECT sum(ecl_total) / 1e9 AS ecl FROM workspace.risco.ecl_segmento
                         WHERE cliente = 'PJ') o"""),
 }
+print(f"{len(TESTES)} testes")
 
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## Rodar, mostrar e gravar
+# MAGIC ## Rodar, mostrar e gravar na auditoria
 
 # COMMAND ----------
+
+def numero(valor):
+    return None if valor is None else float(valor)
 
 execucao = datetime.now(timezone.utc)
 resultados = []
 
-for nome, (camada, descricao, sql) in TESTES.items():
+for nome, t in TESTES.items():
+    origem = destino = None
     try:
-        violacoes = int(spark.sql(sql).first()[0] or 0)
+        linha = spark.sql(t["sql"]).first()
+        violacoes = int(linha[0] or 0)
+        if len(linha) >= 3:
+            origem, destino = numero(linha[1]), numero(linha[2])
         erro = None
     except Exception as e:          # um teste que nem consegue rodar também é falha
         violacoes, erro = -1, str(e)[:500]
-    resultados.append((execucao, camada, nome, descricao, violacoes, violacoes == 0, erro))
+    diferenca = None if origem is None or destino is None else destino - origem
+    resultados.append((execucao, t["categoria"], t["destino"].split(".")[1], nome, t["descricao"],
+                       t["origem"], t["destino"], violacoes, origem, destino, diferenca, violacoes == 0, erro))
 
 log = spark.createDataFrame(
     resultados,
-    "execucao timestamp, camada string, teste string, descricao string, violacoes long, passou boolean, erro string",
+    "execucao timestamp, categoria string, camada string, teste string, descricao string, "
+    "tabela_origem string, tabela_destino string, violacoes long, valor_origem double, valor_destino double, "
+    "diferenca double, passou boolean, erro string",
 )
-log.write.mode("append").saveAsTable(LOG)
+# mergeSchema: as colunas novas (categoria, origem, destino, valores) entram sem apagar o histórico antigo
+log.write.mode("append").option("mergeSchema", "true").saveAsTable(LOG)
 
-display(log.select("camada", "teste", "violacoes", "passou", "descricao", "erro")
-           .orderBy(F.col("passou"), "camada"))
+display(log.select("categoria", "teste", "violacoes", "passou", "valor_origem", "valor_destino",
+                   "descricao", "erro")
+           .orderBy(F.col("passou"), "categoria"))
 
 # COMMAND ----------
 
-falhas = [r[2] for r in resultados if not r[5]]
+# MAGIC %md
+# MAGIC ## Visão de auditoria: situação de cada teste e desde quando falha
+
+# COMMAND ----------
+
+spark.sql(f"""
+CREATE OR REPLACE VIEW {AUDITORIA}
+COMMENT 'Auditoria dos testes de reconciliação: situação de cada teste na última execução, a última vez que passou
+ e, se está falhando, desde quando (primeira execução com falha depois da última que passou). Fonte: {LOG}.'
+AS
+WITH resumo AS (
+  SELECT teste,
+         max(execucao)                              AS ultima_execucao,
+         max(CASE WHEN passou THEN execucao END)    AS ultima_vez_que_passou,
+         count(*)                                   AS execucoes,
+         count_if(NOT passou)                       AS execucoes_com_falha
+  FROM {LOG}
+  GROUP BY teste
+),
+falhas AS (
+  SELECT l.teste, min(l.execucao) AS falhando_desde
+  FROM {LOG} l JOIN resumo r ON r.teste = l.teste
+  WHERE NOT l.passou AND l.execucao > coalesce(r.ultima_vez_que_passou, TIMESTAMP'1900-01-01')
+  GROUP BY l.teste
+)
+SELECT u.categoria, r.teste, u.descricao, u.tabela_origem, u.tabela_destino,
+       u.passou AS passou_na_ultima, u.violacoes, u.valor_origem, u.valor_destino, u.diferenca,
+       r.ultima_execucao, r.ultima_vez_que_passou, f.falhando_desde,
+       r.execucoes, r.execucoes_com_falha
+FROM resumo r
+JOIN {LOG} u ON u.teste = r.teste AND u.execucao = r.ultima_execucao
+LEFT JOIN falhas f ON f.teste = r.teste
+""")
+
+display(spark.table(AUDITORIA).orderBy(F.col("passou_na_ultima"), "categoria", "teste"))
+
+# COMMAND ----------
+
+falhas = [r[3] for r in resultados if not r[11]]
 print(f"{len(resultados) - len(falhas)} de {len(resultados)} testes passaram.")
 
 if falhas:

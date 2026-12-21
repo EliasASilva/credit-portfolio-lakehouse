@@ -1,10 +1,16 @@
 # =============================================================================
 # Prata: SCR.data limpo, tipado e validado
 # Lê a bronze de forma incremental (streaming) e aplica regras de qualidade.
+# Toda linha que falha em alguma regra também vai para a quarentena, com o nome
+# das regras que falharam, para a qualidade ficar auditável linha a linha.
 # =============================================================================
+
+from functools import reduce
 
 from pyspark import pipelines as dp
 from pyspark.sql import functions as F
+
+BRONZE = "workspace.bronze.scr_operacoes"
 
 # Colunas de valor (R$): na fonte vêm como texto com vírgula decimal ("160045,81")
 COLUNAS_VALOR = [
@@ -16,18 +22,22 @@ COLUNAS_VALOR = [
 COLUNAS_TEXTO = ["uf", "segmento", "cliente", "cnae_ocupacao", "porte", "modalidade",
                  "submodalidade", "origem", "indexador"]
 
+# Regras de qualidade: nome → condição SQL que a linha precisa cumprir.
+# Bloqueantes: a linha NÃO entra na prata (fica só na quarentena, marcada como descartada).
+REGRAS_BLOQUEANTES = {
+    "data_base_preenchida": "data_base IS NOT NULL",                                 # completude
+    "tipo_de_cliente_valido": "cliente IS NOT NULL AND cliente IN ('PF', 'PJ')",     # domínio
+}
+# Alerta: a linha entra na prata (é assim que a fonte publicou) e uma cópia vai para a quarentena.
+REGRAS_ALERTA = {
+    "carteira_nao_negativa": "carteira_ativa >= 0",                                             # consistência
+    "carteira_fecha": "abs(carteira_ativa - (carteira_a_vencer + carteira_vencida)) <= 1",     # consistência
+    "data_base_no_periodo": "data_base BETWEEN DATE'2019-01-01' AND current_date()",            # temporalidade
+}
 
-@dp.table(
-    name="workspace.prata.scr_operacoes",
-    comment="Operações de crédito do SCR.data (Banco Central), tipadas e validadas. Uma linha por recorte e mês.",
-)
-@dp.expect_or_drop("data_base_preenchida", "data_base IS NOT NULL")
-@dp.expect_or_drop("tipo_de_cliente_valido", "cliente IN ('PF', 'PJ')")
-@dp.expect("carteira_nao_negativa", "carteira_ativa >= 0")
-@dp.expect("carteira_fecha", "abs(carteira_ativa - (carteira_a_vencer + carteira_vencida)) <= 1")
-def scr_operacoes():
-    df = spark.readStream.table("workspace.bronze.scr_operacoes")
 
+def tipar(df):
+    """Converte a bronze (tudo texto) nos tipos certos. Usada pela prata e pela quarentena."""
     # Valores: tira separador de milhar (se houver), troca vírgula por ponto e converte
     for c in COLUNAS_VALOR:
         df = df.withColumn(
@@ -45,4 +55,38 @@ def scr_operacoes():
           .withColumn("numero_de_operacoes", F.when(operacoes == -1, None).otherwise(operacoes))
           .withColumnRenamed("_arquivo", "arquivo_origem")
           .withColumnRenamed("_data_ingestao", "data_ingestao")
+    )
+
+
+def cumpre(condicao):
+    """Verdadeiro só quando a regra é cumprida. Valor vazio (NULL) conta como falha."""
+    return F.coalesce(F.expr(condicao), F.lit(False))
+
+
+@dp.table(
+    name="workspace.prata.scr_operacoes",
+    comment="Operações de crédito do SCR.data (Banco Central), tipadas e validadas. Uma linha por recorte e mês.",
+)
+@dp.expect_all_or_drop(REGRAS_BLOQUEANTES)
+@dp.expect_all(REGRAS_ALERTA)
+def scr_operacoes():
+    return tipar(spark.readStream.table(BRONZE))
+
+
+@dp.table(
+    name="workspace.prata.scr_operacoes_quarentena",
+    comment="Quarentena da prata: linhas da bronze que falharam em alguma regra de qualidade, com as regras "
+            "que falharam (regras_violadas). descartada = true: a linha não entrou na prata (regra bloqueante); "
+            "false: entrou na prata com alerta. Bronze = prata + linhas descartadas.",
+)
+def scr_operacoes_quarentena():
+    regras = {**REGRAS_BLOQUEANTES, **REGRAS_ALERTA}
+    falhas = [F.when(~cumpre(condicao), F.lit(nome)) for nome, condicao in regras.items()]
+    passa_bloqueantes = reduce(lambda a, b: a & b, [cumpre(c) for c in REGRAS_BLOQUEANTES.values()])
+    return (
+        tipar(spark.readStream.table(BRONZE))
+        .withColumn("regras_violadas", F.array_compact(F.array(*falhas)))
+        .where(F.size("regras_violadas") > 0)
+        .withColumn("descartada", ~passa_bloqueantes)
+        .withColumn("data_quarentena", F.current_timestamp())
     )

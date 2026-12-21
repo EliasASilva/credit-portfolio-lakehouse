@@ -33,6 +33,7 @@ resources:
         - task_key: calculo_ecl
           depends_on:
             - task_key: ecl_base
+            - task_key: macro_bcb          # a tabela de controle dos cenários guarda a economia do mês
           notebook_task:
             notebook_path: ../notebooks/04_calculo_ecl.py
 
