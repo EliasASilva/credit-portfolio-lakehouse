@@ -85,8 +85,11 @@ A provisão gera crédito tributário (imposto a pagar a menos no futuro). Se a 
 | Visão do ECL | ECL | Crédito tributário (CSLL 20% → 25%) | Ganho de reavaliação |
 |---|---|---|---|
 | Otimista | R$ 502,9 bi | R$ 226,3 bi → R$ 251,4 bi | R$ 25,1 bi |
+| Base | R$ 553,9 bi | R$ 249,2 bi → R$ 276,9 bi | R$ 27,7 bi |
 | **Oficial** | **R$ 552,4 bi** | **R$ 248,6 bi → R$ 276,2 bi** | **R$ 27,6 bi** |
 | Pessimista | R$ 598,7 bi | R$ 269,4 bi → R$ 299,4 bi | R$ 29,9 bi |
+
+O oficial usa a média dos fatores dos três cenários, com pesos 25/50/25, e fica praticamente igual à média ponderada dos três ECLs: 0,25 × 502,9 + 0,50 × 553,9 + 0,25 × 598,7 = R$ 552,4 bi.
 
 Quanto maior a provisão, mais a alta da CSLL é compensada pela reavaliação do crédito tributário. É uma aproximação de limite superior (todo o ECL tratado como diferença temporária).
 
