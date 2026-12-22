@@ -33,6 +33,7 @@
 
 # COMMAND ----------
 
+import time
 from datetime import date, datetime, timezone
 
 import requests
@@ -47,7 +48,8 @@ RELATORIOS = {
     "13": "Carteira PJ por modalidade",
     "16": "Carteira por instrumentos financeiros (C1 a C5)",
 }
-POR_PAGINA = 50000             # a API devolve em páginas; pedimos até 50 mil linhas por vez
+POR_PAGINA = 20000             # a API devolve em páginas; páginas menores caem menos no meio do download
+TENTATIVAS = 5                 # quantas vezes tentar a mesma página antes de desistir
 
 BRONZE_VALORES = "workspace.bronze.ifdata_valores"
 BRONZE_CADASTRO = "workspace.bronze.ifdata_cadastro"
@@ -79,6 +81,33 @@ BANCOS = {
 
 # COMMAND ----------
 
+def pedir_pagina(recurso, consulta):
+    """Baixa uma página da API. Se a conexão cair no meio (ex.: ChunkedEncodingError) ou o
+    servidor responder com erro temporário (429 ou 5xx), espera e tenta de novo:
+    10 s, 20 s, 40 s e 80 s. Erro do nosso lado (outro 4xx) para na hora."""
+    for tentativa in range(1, TENTATIVAS + 1):
+        try:
+            resposta = requests.get(f"{API}/{recurso}", params=consulta, timeout=180)
+            if resposta.status_code == 429 or resposta.status_code >= 500:
+                raise requests.exceptions.HTTPError(f"HTTP {resposta.status_code}", response=resposta)
+            resposta.raise_for_status()
+            return resposta.json()["value"]
+        except requests.exceptions.HTTPError as erro:
+            codigo = erro.response.status_code if erro.response is not None else None
+            temporario = codigo is None or codigo == 429 or codigo >= 500
+            if not temporario or tentativa == TENTATIVAS:
+                raise
+            motivo = erro
+        except (requests.exceptions.RequestException, ValueError) as erro:
+            # ValueError cobre um JSON cortado no meio
+            if tentativa == TENTATIVAS:
+                raise
+            motivo = erro
+        espera = 10 * 2 ** (tentativa - 1)
+        print(f"  tentativa {tentativa} falhou ({type(motivo).__name__}); nova tentativa em {espera} s")
+        time.sleep(espera)
+
+
 def consultar(recurso, parametros, filtros=None):
     """Chama a API do IF.data e devolve todas as linhas, página por página."""
     linhas, pular = [], 0
@@ -86,9 +115,7 @@ def consultar(recurso, parametros, filtros=None):
         consulta = {**parametros, "$format": "json", "$top": POR_PAGINA, "$skip": pular}
         if filtros:
             consulta.update(filtros)
-        resposta = requests.get(f"{API}/{recurso}", params=consulta, timeout=180)
-        resposta.raise_for_status()
-        pagina = resposta.json()["value"]
+        pagina = pedir_pagina(recurso, consulta)
         linhas.extend(pagina)
         if len(pagina) < POR_PAGINA:
             return linhas
@@ -124,7 +151,8 @@ def trimestres_ate_hoje(inicio=PRIMEIRO_TRIMESTRE, hoje=None):
 # MAGIC %md
 # MAGIC ## 2. Bronze: trimestres novos, como vieram
 # MAGIC
-# MAGIC - **Incremental:** um trimestre que já está na bronze com os 4 relatórios é pulado.
+# MAGIC - **Incremental:** um trimestre que já está na bronze com os 4 relatórios e o cadastro é pulado.
+# MAGIC - **Queda da conexão:** cada página da API tem até 5 tentativas, com espera de 10 s, 20 s, 40 s e 80 s.
 # MAGIC - **Trimestre ainda não publicado:** se o Ativo voltar vazio, o trimestre ainda não saiu. O notebook para
 # MAGIC   ali sem erro (o mesmo vale para os seguintes).
 # MAGIC - **Sem duplicar:** cada trimestre é gravado com `replaceWhere`, então rodar de novo substitui em vez de somar.
@@ -173,6 +201,11 @@ if spark.catalog.tableExists(BRONZE_VALORES):
                  .groupBy("ano_mes").agg(F.countDistinct("relatorio").alias("n")).where("n = 4").collect()}
 else:
     completos = set()
+# Só conta como completo se o cadastro do trimestre também estiver gravado.
+if spark.catalog.tableExists(BRONZE_CADASTRO):
+    completos &= {r["ano_mes"] for r in spark.table(BRONZE_CADASTRO).select("ano_mes").distinct().collect()}
+else:
+    completos = set()
 
 for ano_mes in trimestres_ate_hoje():
     if ano_mes in completos:
@@ -189,8 +222,9 @@ for ano_mes in trimestres_ate_hoje():
     if vazios:
         raise RuntimeError(f"{ano_mes}: relatórios sem dados na API: {vazios}. Nada foi gravado para este trimestre.")
     todas = [linha for rel in RELATORIOS for linha in linhas[rel]]
+    cadastro = baixar_cadastro(ano_mes)  # baixa tudo antes de gravar: se a API cair, nada fica pela metade
     gravar_trimestre(valores_para_spark(todas, agora), BRONZE_VALORES, ano_mes)
-    gravar_trimestre(cadastro_para_spark(baixar_cadastro(ano_mes), agora), BRONZE_CADASTRO, ano_mes)
+    gravar_trimestre(cadastro_para_spark(cadastro, agora), BRONZE_CADASTRO, ano_mes)
     print(f"{ano_mes}: {len(todas):,} linhas gravadas "
           + " · ".join(f"rel. {rel}: {len(linhas[rel]):,}" for rel in RELATORIOS))
 
