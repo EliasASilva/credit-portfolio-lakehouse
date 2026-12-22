@@ -4,7 +4,8 @@
 > ingestão automatizada, pipeline declarativo com regras de qualidade, indicadores de portfólio,
 > cálculo da perda esperada (ECL) nos 3 estágios da Resolução CMN 4.966, modelos de PD no MLflow,
 > dashboard e um agente de IA (Genie) que responde perguntas em português.
-> Inclui cenários da **reforma tributária** (IBS/CBS e CSLL) sobre juros, provisão e setores.
+> Inclui cenários da **reforma tributária** (IBS/CBS e CSLL) sobre juros, provisão e setores
+> e uma **comparação com a provisão declarada por 9 grandes bancos** (IF.data).
 
 ![Databricks](https://img.shields.io/badge/Databricks-FF3621?logo=databricks&logoColor=white)
 ![PySpark](https://img.shields.io/badge/PySpark-E25A1C?logo=apachespark&logoColor=white)
@@ -20,9 +21,10 @@
 |---|---|
 | **Problema** | Bancos precisam acompanhar a carteira de crédito todo mês, entender onde o risco está crescendo e provisionar a perda esperada pela Resolução CMN 4.966 (o IFRS 9 brasileiro, em vigor desde 2025). |
 | **Dados** | [SCR.data](https://dadosabertos.bcb.gov.br/dataset/scr_data) (Banco Central): carteira de crédito de todo o Sistema Financeiro Nacional por mês, tipo de cliente, modalidade, porte, UF e segmento da instituição, desde jan/2019. Mais variáveis da economia pela API SGS (Selic, IPCA, desemprego, IBC-Br, comprometimento de renda). |
-| **Engenharia** | Arquitetura medalhão em Delta Lake e Unity Catalog. Ingestão incremental, pipeline declarativo (Lakeflow) com *expectations* e quarentena, 22 testes de reconciliação entre camadas com auditoria histórica, orquestração mensal com 10 tarefas e configuração como código (Asset Bundles). |
+| **Engenharia** | Arquitetura medalhão em Delta Lake e Unity Catalog. Ingestão incremental, pipeline declarativo (Lakeflow) com *expectations* e quarentena, 29 testes de reconciliação entre camadas com auditoria histórica, orquestração mensal com 10 tarefas, um segundo job para os dados dos bancos e configuração como código (Asset Bundles). |
 | **Risco** | ECL = PD × LGD × EAD por segmento, nos 3 estágios, com ajuste prospectivo por cenários calibrados na história (pesos que somam 100%, numa tabela de controle) e análise de sensibilidade. Modelos de PD testados fora do tempo e registrados no MLflow. |
 | **Reforma tributária** | Cenários de 2027 a 2033 em três camadas: o IBS/CBS sobre o spread no juro de PF e PJ, o crédito tributário das provisões diante da proposta de CSLL de 25% e um estresse por setor no crédito PJ. Todas as premissas ficam numa tabela com fonte e status. |
+| **Comparação com bancos** | Provisão declarada por Itaú, Bradesco, Banco do Brasil, Caixa, Santander, BTG, Nubank, Inter e C6 Bank no IF.data (Banco Central) comparada com a cobertura que o ECL do projeto daria ao mix de produtos de cada banco. |
 | **Entrega** | Dashboard AI/BI, agente Genie com regras de negócio e tabelas documentadas no Unity Catalog, com linhagem de ponta a ponta. |
 
 ## Resultados
@@ -105,6 +107,28 @@ As 21 seções do CNAE (mais os créditos sem setor informado) foram classificad
 
 O efeito líquido é de **queda** porque o crédito PJ está concentrado em quem ganha: comércio (R$ 602 bi), indústria (R$ 565 bi) e energia (R$ 212 bi) somam quase metade da carteira, contra R$ 166 bi em serviços.
 
+### Comparação com os bancos (IF.data, set/2026)
+
+O ECL do projeto foi comparado com a provisão que os bancos declaram ao Banco Central no IF.data. A **cobertura esperada pelo mix** aplica a cobertura do ECL do projeto em cada modalidade à carteira daquele banco, ajustada pelo atraso de cada produto em todo o sistema. A diferença mostra se o banco provisiona mais ou menos que o sistema provisionaria para o mesmo mix de produtos.
+
+| Banco | Carteira | Provisão | Cobertura declarada | Esperada pelo mix | Diferença | Inadimplência |
+|---|---|---|---|---|---|---|
+| Caixa | R$ 1.482 bi | R$ 70,0 bi | 4,7% | 2,6% | +2,1 p.p. | 4,0% |
+| Itaú | R$ 1.313 bi | R$ 52,1 bi | 4,0% | 9,3% | −5,3 p.p. | 3,5% |
+| Banco do Brasil | R$ 1.223 bi | R$ 103,4 bi | 8,5% | 7,0% | +1,4 p.p. | 6,6% |
+| Bradesco | R$ 1.001 bi | R$ 58,1 bi | 5,8% | 7,6% | −1,8 p.p. | 4,8% |
+| Santander | R$ 594 bi | R$ 41,9 bi | 7,1% | 8,8% | −1,8 p.p. | 4,9% |
+| BTG Pactual | R$ 247 bi | R$ 17,4 bi | 7,0% | 7,2% | −0,1 p.p. | 10,5% |
+| Nubank | R$ 204 bi | R$ 44,3 bi | 21,7% | 18,3% | +3,4 p.p. | 10,1% |
+| C6 Bank | R$ 112 bi | R$ 6,7 bi | 6,0% | 7,6% | −1,6 p.p. | 4,3% |
+| Inter | R$ 53 bi | R$ 3,7 bi | 7,0% | 11,1% | −4,0 p.p. | 5,4% |
+| **Todas as instituições** | R$ 8.815 bi | R$ 580,3 bi | 6,6% | | | 5,2% |
+| **ECL do projeto** | R$ 7.758 bi | R$ 552,4 bi | 7,1% | | | |
+
+- O ECL do projeto equivale a **95% da provisão** que todas as instituições declararam no mesmo trimestre (cobertura de 7,1% contra 6,6%), mesmo sem dados contrato a contrato.
+- A diferença acompanha a qualidade da carteira de cada banco: o método usa o **risco médio do sistema** em cada produto, então quem tem clientes melhores que a média, como o Itaú, aparece abaixo do mix, e quem tem clientes de mais risco, como o Nubank, aparece acima. Não é uma avaliação de que algum banco provisiona errado.
+- No cartão de crédito, o IF.data junta o rotativo e o parcelado (de alto risco) com o pagamento à vista (de baixo risco). Por isso cartão, consignado, empréstimo sem consignação e outros créditos da PF usam juntos as modalidades Empréstimos e Outros créditos do SCR, repartidas pelo atraso de cada produto.
+
 ## Arquitetura
 
 ```mermaid
@@ -165,6 +189,7 @@ flowchart LR
 - Os **cenários não dependem da economia projetada**: os fatores otimista, base e pessimista são percentis da variação histórica e ficam iguais todo mês, sem ligação com projeções como o Focus.
 - Os modelos de PD foram testados em **um único período de 12 meses**, com alvos sobrepostos (cada mês de teste olha 12 meses à frente), e num único ciclo de alta da inadimplência; a pandemia (2020–2021) distorce a relação entre economia e inadimplência no treino. A diferença para a referência é pequena e não passou por teste de significância.
 - As séries da economia usam os **valores revisados de hoje**, e não os que existiam na época (o IBC-Br, por exemplo, é revisado). A defasagem cobre o atraso de divulgação, mas não as revisões.
+- Na **comparação com os bancos**, a cobertura esperada usa o risco médio do sistema em cada produto, e não o risco do próprio banco; a carteira bruta do IF.data inclui operações no exterior (relevante no Itaú), enquanto as modalidades são só Brasil; e a ligação entre os nomes de modalidade do IF.data e do SCR é um de-para manual.
 - A bronze **não recarrega um mês já carregado**: se o Banco Central revisar um mês publicado, a correção só entra apagando esse mês da bronze e refazendo a prata (*full refresh* do pipeline).
 
 ## Como reproduzir
@@ -174,7 +199,7 @@ Funciona no **Databricks Free Edition** (gratuito, serverless).
 1. Crie os schemas `bronze`, `prata`, `ouro` e `risco` no catálogo `workspace` e o volume `workspace.bronze.arquivos_scr`.
 2. Importe os notebooks da pasta [`notebooks/`](notebooks) e rode o `01_bronze_ingestao`.
 3. Crie um pipeline ETL com os arquivos da pasta [`pipeline/`](pipeline) e rode.
-4. Rode, em ordem: `02a_macro_bcb`, `02_ecl_base`, `03_modelo_pd`, `04_calculo_ecl`, `06_premissas_reforma`, `07` a `09` (reforma) e `05_testes_dados`.
+4. Rode, em ordem: `02a_macro_bcb`, `02_ecl_base`, `03_modelo_pd`, `04_calculo_ecl`, `06_premissas_reforma`, `07` a `09` (reforma), `10_ifdata_bancos` e `11_comparacao_bancos` (comparação com os bancos) e `05_testes_dados`.
 
 Ou, com a [CLI do Databricks](https://docs.databricks.com/dev-tools/cli/), crie o pipeline e os jobs a partir do bundle:
 
@@ -196,11 +221,13 @@ credit-portfolio-lakehouse/
 │   ├── 02_ecl_base.py                # base de risco: segmento × mês, variáveis e alvo
 │   ├── 03_modelo_pd.py               # modelos de PD no MLflow e regra de champion
 │   ├── 04_calculo_ecl.py             # ECL por estágio e cenário, sensibilidade à LGD
-│   ├── 05_testes_dados.py            # 22 testes de reconciliação e auditoria
+│   ├── 05_testes_dados.py            # 29 testes de reconciliação e auditoria
 │   ├── 06_premissas_reforma.py       # premissas da reforma com fonte e status
 │   ├── 07_reforma_camada1_juros.py   # IBS/CBS no juro PF × PJ e efeito no ECL
 │   ├── 08_reforma_camada2_credito_tributario.py  # crédito tributário do ECL × CSLL
-│   └── 09_reforma_camada3_setores.py # estresse por setor (CNAE) no crédito PJ
+│   ├── 09_reforma_camada3_setores.py # estresse por setor (CNAE) no crédito PJ
+│   ├── 10_ifdata_bancos.py           # download do IF.data (Banco Central) e carteira dos 9 bancos
+│   └── 11_comparacao_bancos.py       # provisão declarada × cobertura esperada pelo mix
 ├── pipeline/
 │   ├── prata_scr_operacoes.py        # prata: tipagem, regras de qualidade e quarentena (Lakeflow, Python)
 │   └── ouro_indicadores.sql          # ouro: 4 visões de indicadores (Lakeflow, SQL)
