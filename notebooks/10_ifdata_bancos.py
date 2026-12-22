@@ -68,6 +68,7 @@ BANCOS = {
     "BTG Pactual": "30306294",
     "Nubank": "30680829",     # Nu Financeira; o grupo também tem a Nu Pagamentos
     "Inter": "00416968",
+    "C6 Bank": "31872495",    # Banco C6; o grupo também tem o C6 Consignado
 }
 
 # COMMAND ----------
