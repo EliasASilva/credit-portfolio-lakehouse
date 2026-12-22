@@ -143,19 +143,26 @@ flowchart LR
     MA --> MD
     RB -->|04 · PySpark| E[(ECL por estágio<br>e cenário)]
     E -->|06–09| R[(reforma tributária<br>juros · CSLL · setores)]
+    IF[Banco Central<br>IF.data · API OData] -->|10 · trimestral| IB[(bronze e prata<br>ifdata · 9 bancos)]
+    IB -->|11 · PySpark| CB[(comparação<br>com os bancos)]
+    E --> CB
     Q --> T
-    E --> T{05 · 22 testes<br>de reconciliação}
+    E --> T{05 · 29 testes<br>de reconciliação}
     R --> T
+    CB --> T
     O --> D[Dashboard AI/BI]
+    CB --> D
     O --> G[Genie]
     E --> G
     R --> G
+    CB --> G
     T --> AU[(auditoria dos testes)]
 ```
 
 | Job | Quando | Tarefas |
 |---|---|---|
 | `scr_credito_mensal` | dia 10, 6h | bronze → pipeline prata/ouro → base de risco → ECL → reforma tributária → testes (economia e premissas em paralelo) |
+| `ifdata_comparacao_bancos` | dia 12, 8h | baixa o IF.data (10) → refaz a comparação com os bancos (11); trimestres já baixados são pulados e, se o próximo ainda não saiu, o 10 para sem erro |
 | `pd_retreino_trimestral` | dia 15 de jan/abr/jul/out | reavalia os modelos de PD e registra um *champion* no Unity Catalog só se ele vencer a referência |
 
 ## Decisões técnicas
@@ -169,7 +176,7 @@ flowchart LR
 - **Histórico guardado da API do Banco Central.** A API do SGS recusa consultas de mais de 10 anos. As séries ficam guardadas em `macro_sgs_historico`: a API fornece os últimos 9 anos e os anos mais antigos vêm do histórico, sem mudar o resto do cálculo.
 - **Cenários calibrados na história, com pesos controlados.** Os fatores otimista, base e pessimista são os percentis 25, 50 e 75 da variação da inadimplência em 12 meses (2019–2026), **ponderados pela carteira** (um segmento de R$ 1 trilhão pesa mais que um de R$ 100 milhões), separados para PF e PJ. Os pesos 25/50/25 são probabilidades: o base é a mediana e leva metade; otimista e pessimista são simétricos. O notebook 04 para com erro se eles não somarem 100%, e a tabela `cenarios_controle` guarda, a cada mês, o percentil, o peso, o fator, o período da calibração, a economia do mês e a projeção usada.
 - **PySpark de ponta a ponta no ECL.** A primeira versão usava pandas no meio do cálculo e isso quebrava a linhagem no Unity Catalog. Reescrito em PySpark, com resultado idêntico (teste de regressão), o caminho bronze → ECL ficou rastreável, o que é essencial para auditoria.
-- **Reconciliação automática com auditoria.** Os *expectations* olham linha a linha; os 22 testes do notebook 05 olham entre camadas, em 8 categorias: ingestão (bronze = prata + quarentena, nenhum mês faltando ou repetido), qualidade (no máximo 0,1% das linhas na quarentena), temporal (dados e economia atualizados), financeira (a ouro soma o mesmo que a prata, a carteira não salta mais de 10% num mês), modelagem (PD dentro dos limites), ECL (os estágios somam a carteira, o ECL nunca passa da carteira), cenários (em ordem, pesos somando 100%, ECL oficial perto da média ponderada dos cenários) e reforma. Cada execução fica gravada em `testes_dados_log`, com as tabelas de origem e destino e os dois valores comparados, e a visão `auditoria_reconciliacao` mostra desde quando um teste está falhando. Se algum falhar, o job falha e avisa por e-mail.
+- **Reconciliação automática com auditoria.** Os *expectations* olham linha a linha; os 29 testes do notebook 05 olham entre camadas, em 9 categorias: ingestão (bronze = prata + quarentena, nenhum mês faltando ou repetido), qualidade (no máximo 0,1% das linhas na quarentena), temporal (dados e economia atualizados), financeira (a ouro soma o mesmo que a prata, a carteira não salta mais de 10% num mês), modelagem (PD dentro dos limites), ECL (os estágios somam a carteira, o ECL nunca passa da carteira), cenários (em ordem, pesos somando 100%, ECL oficial perto da média ponderada dos cenários), reforma e comparação com os bancos (IF.data atualizado, todos os bancos presentes, provisão igual à do IF.data, cobertura esperada igual à soma das modalidades). Cada execução fica gravada em `testes_dados_log`, com as tabelas de origem e destino e os dois valores comparados, e a visão `auditoria_reconciliacao` mostra desde quando um teste está falhando. Se algum falhar, o job falha e avisa por e-mail.
 - **Premissas como dado, não como código.** Alíquotas, repasse, elasticidade e CSLL ficam numa tabela com fonte e status (`aprovado`, `proposta` ou `hipotese`). Quando a lei mudar, troca-se uma linha e o job recalcula tudo.
 - **Conferências dentro de cada cenário.** Sem repasse, o ECL da PF tem de ser igual ao oficial; em 2027 a alíquota é igual à carga atual; setores neutros não mudam; o ECL por setor fecha com o ECL PJ oficial. Uma dessas conferências pegou um cenário contado em dobro antes da publicação.
 - **IA com regra de negócio.** O agente Genie recebeu instruções com as definições de risco. Uma resposta distorcida por uma carteira de R$ 3,9 milhões virou a regra da carteira mínima ([caso completo](genie/instrucoes.md)).

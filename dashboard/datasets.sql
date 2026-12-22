@@ -57,3 +57,17 @@ FROM workspace.risco.credito_tributario_csll;
 SELECT setor, direcao, carteira_bi, taxa_inadimplencia, ecl_base_bi, ecl_reforma_bi, diferenca_bi
 FROM workspace.risco.reforma_ecl_setor
 WHERE cenario = 'base' AND direcao <> 0;
+
+-- ===================== Página 3: Comparação com bancos (IF.data) =====================
+-- Uma linha por banco (tipo = 'banco') e duas de referência (tipo = 'referência'): não somar as duas.
+-- Coberturas em %, valores em R$ bilhões e diferença em pontos percentuais.
+
+-- comparacao_bancos: cobertura declarada × esperada pelo mix (barras), diferença (barras) e tabela
+SELECT nome AS banco, tipo, trimestre_ifdata,
+       round(carteira_bruta_balanco / 1e9, 1) AS carteira_bi,
+       round(perda_esperada / 1e9, 1) AS provisao_bi,
+       round(cobertura_declarada * 100, 1) AS cobertura_declarada_pct,
+       round(cobertura_esperada_mix * 100, 1) AS cobertura_esperada_pct,
+       round(diferenca_pp, 1) AS diferenca_pp,
+       round(taxa_inadimplencia * 100, 1) AS inadimplencia_pct
+FROM workspace.risco.comparacao_bancos;

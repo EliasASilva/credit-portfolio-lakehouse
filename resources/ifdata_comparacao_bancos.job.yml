@@ -1,0 +1,23 @@
+# Job mensal da comparação com os bancos: baixa o IF.data → refaz a comparação com o ECL do mês
+# Roda no dia 12, depois do job scr_credito_mensal (dia 10), para usar sempre o ECL mais recente.
+# O IF.data é trimestral: trimestres já baixados são pulados e, se o próximo ainda não saiu, o 10 termina sem erro.
+resources:
+  jobs:
+    ifdata_comparacao_bancos:
+      name: ifdata_comparacao_bancos
+      schedule:
+        quartz_cron_expression: "0 0 8 12 * ?"   # todo dia 12, às 8h
+        timezone_id: America/Sao_Paulo
+      email_notifications:
+        on_failure:
+          - ${workspace.current_user.userName}
+      tasks:
+        - task_key: ifdata_bancos
+          notebook_task:
+            notebook_path: ../notebooks/10_ifdata_bancos.py
+
+        - task_key: comparacao_bancos
+          depends_on:
+            - task_key: ifdata_bancos
+          notebook_task:
+            notebook_path: ../notebooks/11_comparacao_bancos.py

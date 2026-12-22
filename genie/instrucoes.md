@@ -17,6 +17,8 @@ Agente de IA do Databricks que responde perguntas em português gerando SQL sobr
 | `workspace.risco.reforma_ecl` | ECL com o choque da reforma por ano, cliente e cenário de repasse |
 | `workspace.risco.credito_tributario_reavaliacao` | crédito tributário do ECL com a CSLL atual e a proposta |
 | `workspace.risco.reforma_ecl_setor` | ECL do crédito PJ por setor (CNAE) com o choque da reforma |
+| `workspace.risco.comparacao_bancos` | provisão declarada × cobertura esperada pelo mix, para 9 bancos e 2 linhas de referência (IF.data) |
+| `workspace.risco.comparacao_bancos_modalidade` | carteira de cada banco por modalidade, com a cobertura do ECL do projeto |
 
 ## Instruções gerais
 
@@ -59,6 +61,25 @@ REFORMA TRIBUTÁRIA (tabelas premissas_reforma, reforma_*, credito_tributario_*)
 - Em reforma_ecl_setor, filtre um cenário (brando, base ou severo) antes de somar; o padrão é 'base'.
 - Em reforma_ecl e reforma_juros, filtre um cenario_repasse antes de somar; o padrão é 'repasse_total'.
 - Ao falar de efeito no ECL, cite também a premissa elasticidade_inad_juros (hipótese ilustrativa).
+
+COMPARAÇÃO COM OS BANCOS - tabelas comparacao_bancos e comparacao_bancos_modalidade, schema risco
+- Fonte: IF.data do Banco Central, trimestral. trimestre_ifdata no formato AAAAMM, por exemplo
+  202609 = setembro de 2026. mes_ecl é o mês do ECL do projeto usado na comparação.
+- Em comparacao_bancos, tipo = banco são os 9 bancos: Itaú, Bradesco, Banco do Brasil, Caixa,
+  Santander, BTG, Nubank, Inter e C6 Bank. tipo = referência são duas linhas, Todas as
+  instituições IF.data e Sistema ECL do projeto. Nunca some as linhas de referência com as dos bancos.
+- cobertura_declarada = provisão que o banco registrou, coluna perda_esperada, dividida pela
+  carteira_bruta_balanco.
+- cobertura_esperada_mix = quanto o banco provisionaria se cada modalidade da carteira dele tivesse
+  a cobertura do ECL do projeto para essa modalidade, ajustada pelo atraso do produto no sistema.
+- diferenca_pp = declarada menos esperada, já em pontos percentuais. Positiva: o banco provisiona
+  mais que o sistema para o mesmo mix de produtos. Negativa: provisiona menos.
+- Ao interpretar a diferença, diga que ela não aponta erro do banco: o método usa o risco médio do
+  sistema em cada produto, então bancos com clientes melhores que a média aparecem abaixo, e o
+  contrário acima. Compare com taxa_inadimplencia do banco.
+- carteira_bruta_balanco inclui operações no exterior; carteira_brasil e
+  comparacao_bancos_modalidade são só Brasil.
+- Coberturas e taxas estão em decimal: mostre em %, com 1 casa decimal.
 ```
 
 ## Perguntas de exemplo

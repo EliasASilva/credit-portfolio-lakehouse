@@ -1,0 +1,6 @@
+# Arquivos que o Python cria sozinho ao rodar o código
+__pycache__/
+*.pyc
+
+# Estado local da CLI do Databricks (bundle)
+.databricks/
