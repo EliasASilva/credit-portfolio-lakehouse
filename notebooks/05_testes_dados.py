@@ -6,7 +6,7 @@
 # MAGIC Cada teste é uma consulta SQL que conta **quantas violações** existem: **0 = passou**.
 # MAGIC
 # MAGIC - Os testes são organizados por **categoria**: ingestão, qualidade, temporal, financeira, modelagem, ECL,
-# MAGIC   cenários e reforma.
+# MAGIC   cenários, reforma e comparação com os bancos (IF.data).
 # MAGIC - Todo resultado é gravado em `workspace.risco.testes_dados_log` (**auditoria histórica**): uma linha por teste
 # MAGIC   e execução, com a tabela de origem e a de destino e, nas reconciliações, os dois valores comparados.
 # MAGIC - A visão `workspace.risco.auditoria_reconciliacao` mostra a situação de cada teste e, se ele está falhando,
@@ -30,6 +30,8 @@ DIAS_MAXIMOS_SEM_DADO = 120   # o SCR.data sai com ~1 a 2 meses de atraso; mais 
 LIMITE_QUARENTENA = 0.001     # até 0,1% das linhas da bronze na quarentena; mais que isso é queda de qualidade
 SALTO_MAXIMO_CARTEIRA = 0.10  # a carteira total muda ~1% ao mês; mais de 10% de um mês para o outro é suspeito
 TOLERANCIA_CENARIOS = 0.005   # ECL oficial a menos de 0,5% da média ponderada dos ECLs por cenário
+DIAS_MAXIMOS_IFDATA = 240     # o IF.data sai ~3 meses depois do fim do trimestre; mais de 8 meses é atraso anormal
+MINIMO_CARTEIRA_LIGADA = 0.95 # parte da carteira de cada banco que precisa achar uma modalidade do SCR
 
 # COMMAND ----------
 
@@ -51,6 +53,10 @@ def teste(categoria, origem, destino, descricao, sql):
 BRONZE = "workspace.bronze.scr_operacoes"
 PRATA = "workspace.prata.scr_operacoes"
 QUARENTENA = "workspace.prata.scr_operacoes_quarentena"
+IFDATA_CREDITO = "workspace.prata.ifdata_credito_instituicao"
+IFDATA_BANCOS = "workspace.prata.ifdata_bancos_comparacao"
+COMPARACAO = "workspace.risco.comparacao_bancos"
+COMPARACAO_MODALIDADE = "workspace.risco.comparacao_bancos_modalidade"
 
 TESTES = {
     # ---------- Ingestão: o que entrou na bronze chegou inteiro ----------
@@ -224,6 +230,60 @@ TESTES = {
                   WHERE cenario = 'base') s
             CROSS JOIN (SELECT sum(ecl_total) / 1e9 AS ecl FROM workspace.risco.ecl_segmento
                         WHERE cliente = 'PJ') o"""),
+    # ---------- Comparação com os bancos: IF.data × ECL do projeto (notebooks 10 e 11) ----------
+    "ifdata_atualizado": teste("comparacao", IFDATA_CREDITO, IFDATA_CREDITO,
+        f"O trimestre mais recente do IF.data terminou há no máximo {DIAS_MAXIMOS_IFDATA} dias",
+        f"""SELECT CASE WHEN datediff(current_date(), last_day(to_date(max(ano_mes), 'yyyyMM')))
+                        > {DIAS_MAXIMOS_IFDATA} THEN 1 ELSE 0 END
+            FROM {IFDATA_CREDITO}"""),
+
+    "comparacao_usa_o_ultimo_trimestre": teste("comparacao", IFDATA_CREDITO, COMPARACAO,
+        "A comparação usa o trimestre mais recente do IF.data que já está na prata",
+        f"""SELECT CASE WHEN (SELECT max(trimestre_ifdata) FROM {COMPARACAO})
+                          = (SELECT max(ano_mes) FROM {IFDATA_CREDITO}) THEN 0 ELSE 1 END"""),
+
+    "comparacao_usa_o_ecl_recente": teste("comparacao", "workspace.risco.ecl_segmento", COMPARACAO,
+        "A comparação usa o ECL do mês mais recente ou do mês anterior (ela roda alguns dias depois do job mensal)",
+        f"""SELECT CASE WHEN months_between((SELECT max(data_base) FROM workspace.risco.ecl_segmento),
+                                         (SELECT max(mes_ecl) FROM {COMPARACAO})) BETWEEN 0 AND 1.5
+                        THEN 0 ELSE 1 END"""),
+
+    "comparacao_tem_todos_os_bancos": teste("comparacao", IFDATA_BANCOS, COMPARACAO,
+        "Todo banco escolhido no IF.data aparece na comparação com provisão e cobertura esperada",
+        f"""SELECT abs(b.n - c.n), b.n, c.n
+            FROM (SELECT count(DISTINCT banco) AS n FROM {IFDATA_BANCOS}
+                  WHERE ano_mes = (SELECT max(trimestre_ifdata) FROM {COMPARACAO})) b
+            CROSS JOIN (SELECT count(*) AS n FROM {COMPARACAO}
+                        WHERE tipo = 'banco' AND perda_esperada IS NOT NULL
+                          AND cobertura_esperada_mix IS NOT NULL) c"""),
+
+    "comparacao_provisao_igual_ao_ifdata": teste("comparacao", IFDATA_CREDITO, COMPARACAO,
+        "A provisão de todas as instituições na comparação soma o mesmo que o IF.data na prata, no mesmo trimestre",
+        f"""SELECT CASE WHEN p.provisao IS NULL OR abs(p.provisao - c.provisao) > {TOLERANCIA} THEN 1 ELSE 0 END,
+                   p.provisao, c.provisao
+            FROM (SELECT perda_esperada AS provisao FROM {COMPARACAO}
+                  WHERE nome = 'Todas as instituições (IF.data)') c
+            CROSS JOIN (SELECT sum(perda_esperada) AS provisao FROM {IFDATA_CREDITO}
+                        WHERE ano_mes = (SELECT max(trimestre_ifdata) FROM {COMPARACAO})) p"""),
+
+    "comparacao_mix_igual_as_modalidades": teste("comparacao", COMPARACAO_MODALIDADE, COMPARACAO,
+        "A cobertura esperada de cada banco é a perda esperada das modalidades ÷ a carteira delas",
+        f"""SELECT count_if(c.cobertura_esperada_mix IS NULL OR m.carteira IS NULL
+                            OR abs(m.perda / m.carteira - c.cobertura_esperada_mix) > 1e-9),
+                   sum(m.perda / m.carteira), sum(c.cobertura_esperada_mix)
+            FROM (SELECT banco, sum(perda_esperada_pelo_mix) AS perda, sum(carteira) AS carteira
+                  FROM {COMPARACAO_MODALIDADE} GROUP BY banco) m
+            FULL JOIN (SELECT nome AS banco, cobertura_esperada_mix FROM {COMPARACAO} WHERE tipo = 'banco') c
+            USING (banco)"""),
+
+    "comparacao_coberturas_validas": teste("comparacao", COMPARACAO, COMPARACAO,
+        f"Coberturas entre 0% e 100% e pelo menos {pct(MINIMO_CARTEIRA_LIGADA, 0)} da carteira de cada banco "
+        "ligada a uma modalidade do SCR",
+        f"""SELECT count(*) FROM {COMPARACAO}
+            WHERE cobertura_declarada NOT BETWEEN 0 AND 1
+               OR cobertura_esperada_mix NOT BETWEEN 0 AND 1
+               OR (tipo = 'banco' AND (pct_carteira_ligada IS NULL
+                                       OR pct_carteira_ligada < {MINIMO_CARTEIRA_LIGADA}))"""),
 }
 print(f"{len(TESTES)} testes")
 
