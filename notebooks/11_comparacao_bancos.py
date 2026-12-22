@@ -19,9 +19,11 @@
 # MAGIC
 # MAGIC **Limites da comparação:**
 # MAGIC - O IF.data agrupa a carteira por **produto** (cartão, consignado, veículos...) e o SCR.data por **modalidade
-# MAGIC   contábil** (empréstimos, financiamentos...). A ligação entre os dois está na tabela `DE_PARA` abaixo. Consignado,
-# MAGIC   crédito pessoal e cartão caem todos em "Empréstimos" e recebem a mesma cobertura média, o que superestima a
-# MAGIC   esperada de quem tem muito consignado e subestima a de quem tem muito crédito pessoal.
+# MAGIC   contábil** (empréstimos, financiamentos...). A ligação entre os dois está na tabela `DE_PARA` abaixo. Na PF, o
+# MAGIC   cartão do IF.data fica parte em "Empréstimos" (rotativo, parcelado) e parte em "Outros créditos" (compras à
+# MAGIC   vista) no SCR. Por isso cartão, consignado, crédito pessoal e outros créditos dividem a perda das duas
+# MAGIC   modalidades juntas, repartida pelo atraso de cada produto no sistema (seção 2). É uma aproximação: o atraso
+# MAGIC   não é o ECL, mas é o que mais pesa nele.
 # MAGIC - A cobertura declarada vem do **balanço**, que inclui as operações no exterior; a esperada usa só a
 # MAGIC   carteira no Brasil.
 # MAGIC - O IF.data é trimestral (set/2026) e o ECL do notebook 04 é do último mês do SCR.data (out/2026).
@@ -41,15 +43,18 @@ ECL = "workspace.risco.ecl_segmento"
 SAIDA = "workspace.risco.comparacao_bancos"
 SAIDA_MODALIDADE = "workspace.risco.comparacao_bancos_modalidade"
 
-# Produto do IF.data -> trecho do nome da modalidade do SCR.data (minúsculas), por tipo de cliente
+# Produto do IF.data -> trecho do nome da modalidade do SCR.data (minúsculas), por tipo de cliente.
+# "empr|outros" junta duas modalidades do SCR: o cartão do IF.data inclui as compras à vista, que no SCR ficam em
+# "Outros créditos", e o rotativo e o parcelado, que ficam em "Empréstimos". Por isso, na PF, cartão, consignado,
+# crédito pessoal e outros créditos dividem a perda das duas modalidades juntas.
 DE_PARA = {
-    ("PF", "Cartão de Crédito"): "empr",
-    ("PF", "Empréstimo com Consignação em Folha"): "empr",
-    ("PF", "Empréstimo sem Consignação em Folha"): "empr",
+    ("PF", "Cartão de Crédito"): "empr|outros",
+    ("PF", "Empréstimo com Consignação em Folha"): "empr|outros",
+    ("PF", "Empréstimo sem Consignação em Folha"): "empr|outros",
     ("PF", "Habitação"): "imobili",
     ("PF", "Veículos"): "financiamentos",            # "Financiamentos" (aquisição de bens)
     ("PF", "Rural e Agroindustrial"): "rurais",
-    ("PF", "Outros Créditos"): "outros",
+    ("PF", "Outros Créditos"): "empr|outros",
     ("PJ", "Capital de Giro"): "empr",
     ("PJ", "Cheque Especial e Conta Garantida"): "empr",
     ("PJ", "Comércio Exterior"): "export",
@@ -77,6 +82,11 @@ data_ecl = ecl.agg(F.max("data_base")).first()[0]
 ecl = ecl.where(F.col("data_base") == data_ecl)
 
 def casa(trecho):
+    if "|" in trecho:  # mais de uma modalidade do SCR juntas
+        condicao = None
+        for parte in trecho.split("|"):
+            condicao = casa(parte) if condicao is None else (condicao | casa(parte))
+        return condicao
     nome = F.lower(F.trim(F.col("modalidade")))
     if trecho == "financiamentos":
         return nome == "financiamentos"
@@ -104,6 +114,13 @@ display(cobertura_sistema.orderBy("cliente", "trecho"))
 # MAGIC
 # MAGIC Se um produto do IF.data não estiver no `DE_PARA`, ou se o trecho não achar nenhuma modalidade no SCR.data,
 # MAGIC ele recebe a cobertura média do sistema para PF ou PJ, e a coluna `ligacao` mostra isso.
+# MAGIC
+# MAGIC **Ajuste de risco por produto.** Quando vários produtos caem no mesmo trecho (na PF, cartão, consignado, crédito
+# MAGIC pessoal e outros créditos caem todos em "empr|outros"), cada um recebe a cobertura do trecho multiplicada por
+# MAGIC `ajuste_risco` = (vencido a partir de 15 dias ÷ carteira do produto) ÷ (o mesmo para o trecho inteiro),
+# MAGIC somando **todas as instituições** do IF.data. Exemplo: se o cartão atrasa o dobro da média do trecho, recebe o
+# MAGIC dobro da cobertura; o consignado, que atrasa pouco, recebe menos. Somando a carteira do sistema, a perda do
+# MAGIC trecho continua a mesma: o ajuste só reparte entre os produtos.
 
 # COMMAND ----------
 
@@ -113,22 +130,44 @@ bancos = spark.table(BANCOS).where(F.col("ano_mes") == trimestre)
 de_para = spark.createDataFrame([(c, m, t) for (c, m), t in DE_PARA.items()],
                                 "cliente string, modalidade string, trecho string")
 
+# Atraso de cada produto e de cada trecho, somando todas as instituições do IF.data no trimestre
+atraso_produto = (spark.table(MODALIDADE).where(F.col("ano_mes") == trimestre)
+                  .join(de_para, ["cliente", "modalidade"])
+                  .groupBy("cliente", "trecho", "modalidade")
+                  .agg(F.sum("vencido_15_dias").alias("vencido"), F.sum("carteira").alias("carteira")))
+atraso_trecho = (atraso_produto.groupBy("cliente", "trecho")
+                 .agg((F.sum("vencido") / F.sum("carteira")).alias("taxa_trecho")))
+ajuste_risco = (atraso_produto.join(atraso_trecho, ["cliente", "trecho"])
+                .withColumn("taxa_produto", F.col("vencido") / F.col("carteira"))
+                .withColumn("ajuste_risco", F.when(F.col("taxa_trecho") > 0, F.col("taxa_produto") / F.col("taxa_trecho"))
+                            .otherwise(F.lit(1.0)))
+                .select("cliente", "modalidade", "taxa_produto", "ajuste_risco"))
+
+print("Ajuste de risco por produto (todas as instituições do IF.data):")
+display(ajuste_risco.join(de_para, ["cliente", "modalidade"]).orderBy("cliente", "trecho", "modalidade"))
+
 por_modalidade = (spark.table(MODALIDADE).where(F.col("ano_mes") == trimestre)
                   .join(bancos.select("cod_inst", "banco"), "cod_inst")
                   .join(de_para, ["cliente", "modalidade"], "left")
                   .join(cobertura_sistema.select("cliente", "trecho", "cobertura_sistema"), ["cliente", "trecho"], "left")
                   .join(total_sistema, "cliente", "left")
+                  .join(ajuste_risco.select("cliente", "modalidade", "ajuste_risco"), ["cliente", "modalidade"], "left")
                   .withColumn("ligacao", F.when(F.col("cobertura_sistema").isNotNull(), F.lit("modalidade"))
                               .otherwise(F.lit("média PF/PJ")))
-                  .withColumn("cobertura_usada", F.coalesce("cobertura_sistema", "cobertura_sistema_cliente"))
+                  .withColumn("ajuste_risco", F.when(F.col("ligacao") == "modalidade",
+                                                     F.coalesce("ajuste_risco", F.lit(1.0))).otherwise(F.lit(1.0)))
+                  .withColumn("cobertura_usada", F.least(
+                      F.coalesce(F.col("cobertura_sistema") * F.col("ajuste_risco"), F.col("cobertura_sistema_cliente")),
+                      F.lit(1.0)))
                   .withColumn("perda_esperada_pelo_mix", F.col("carteira") * F.col("cobertura_usada"))
                   .select("ano_mes", "banco", "cod_inst", "cliente", "modalidade", "trecho", "ligacao", "carteira",
-                          "vencido_15_dias", "cobertura_usada", "perda_esperada_pelo_mix"))
+                          "vencido_15_dias", "ajuste_risco", "cobertura_usada", "perda_esperada_pelo_mix"))
 
 (por_modalidade.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(SAIDA_MODALIDADE))
 spark.sql(f"""COMMENT ON TABLE {SAIDA_MODALIDADE} IS
   'Carteira de cada banco da comparação por PF/PJ e modalidade (IF.data, Brasil) e a cobertura do ECL do
-   sistema usada para essa modalidade (notebook 04), com a perda esperada que o mix do banco teria.'""")
+   sistema usada para essa modalidade (notebook 04), ajustada pelo atraso do produto (ajuste_risco), com a
+   perda esperada que o mix do banco teria.'""")
 
 # COMMAND ----------
 
@@ -232,7 +271,7 @@ display(spark.sql(f"""
 
 r = {row["nome"]: row for row in spark.table(SAIDA).collect()}
 bancos_lidos = [n for n, row in r.items() if row["tipo"] == "banco"]
-assert len(bancos_lidos) == 8, f"Esperava 8 bancos, vieram {len(bancos_lidos)}"
+assert len(bancos_lidos) == 9, f"Esperava 9 bancos, vieram {len(bancos_lidos)}"
 
 sem_mix = [n for n in bancos_lidos if r[n]["cobertura_esperada_mix"] is None]
 assert not sem_mix, f"Bancos sem carteira por modalidade: {sem_mix}"
@@ -245,6 +284,15 @@ for n, row in r.items():
 pouca_ligacao = [n for n in bancos_lidos if r[n]["pct_carteira_ligada"] < 0.95]
 assert not pouca_ligacao, (f"Menos de 95% da carteira ligada a uma modalidade do SCR: {pouca_ligacao}. "
                            "Confira os nomes das modalidades no DE_PARA.")
+
+# O ajuste só reparte a cobertura dentro do trecho: na carteira de todas as instituições, a média ponderada
+# do ajuste em cada trecho tem de dar 1
+conferir_ajuste = (spark.table(MODALIDADE).where(F.col("ano_mes") == trimestre)
+                   .join(de_para, ["cliente", "modalidade"]).join(ajuste_risco, ["cliente", "modalidade"])
+                   .groupBy("cliente", "trecho")
+                   .agg((F.sum(F.col("carteira") * F.col("ajuste_risco")) / F.sum("carteira")).alias("media"))
+                   .where(F.abs(F.col("media") - 1) > 1e-6).collect())
+assert not conferir_ajuste, f"Ajuste de risco não preserva a média do trecho: {conferir_ajuste}"
 
 projeto_ecl = r["Sistema (ECL do projeto)"]["perda_esperada"]
 assert abs(projeto_ecl - ecl.agg(F.sum("ecl_total")).first()[0]) < 1, "Linha do sistema não bate com o notebook 04"
